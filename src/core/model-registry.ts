@@ -18,7 +18,7 @@ export interface ModelConfig {
   docPrefix: string;
   onnxFile: string;        // path within the repo, e.g. 'onnx/model_quantized.onnx'
   files: string[];         // all repo files to download for a non-bundled model
-  bundled: boolean;        // true only for the model shipped inside the XPI
+  bundled: boolean;        // false for all distributed models; weights download on demand
   approxSizeMB: number;
   multilingual: boolean;
 
@@ -46,7 +46,7 @@ export const MODELS: ModelConfig[] = [
     queryPrefix: 'search_query: ', docPrefix: 'search_document: ',
     onnxFile: 'onnx/model_quantized.onnx',
     files: [...COMMON_FILES, 'onnx/model_quantized.onnx'],
-    bundled: true, approxSizeMB: 130, multilingual: false,
+    bundled: false, approxSizeMB: 130, multilingual: false,
   },
   {
     id: 'paraphrase-multilingual-MiniLM-L12-v2',
@@ -153,8 +153,8 @@ export function requiresLocalFiles(model: ModelConfig): boolean {
 export function missingModelMessage(model: ModelConfig): string {
   return (
     `The "${model.label}" embedding model is selected but its files are not on this computer. ` +
-    `Open Settings, ZotSeek, Models and select it again to download it (about ${model.approxSizeMB} MB), ` +
-    `or switch back to a model that is already installed.`
+    `Open Settings, ZotSeek, Models and click "Download selected model" (about ${model.approxSizeMB} MB), ` +
+    `or select an installed model or configure an inference server.`
   );
 }
 
@@ -172,7 +172,7 @@ export function brokenSubstitutionMessage(model: ModelConfig, reason: string | n
     `The "${model.label}" model cannot be loaded because ZotSeek could not map its ` +
     `storage folder${detail}. Downloading the model again will not help. Restart Zotero, ` +
     `and if it keeps happening please report it with your Zotero version and operating system. ` +
-    `Meanwhile the built-in model still works.`
+    `You can also configure an inference server in Settings, ZotSeek, Models.`
   );
 }
 
@@ -221,7 +221,7 @@ export function applyPrefix(text: string, kind: 'query' | 'doc', model: ModelCon
 /**
  * Server-backed models (issue #42). Persisted in the 'zotseek.serverModels'
  * pref as a JSON array of ServerModelEntry. A server model is a separate
- * vector space from any bundled ONNX model (even for the "same" weights),
+ * vector space from any downloaded ONNX model (even for the "same" weights),
  * so it always indexes under its own 'server:'-namespaced model_id.
  */
 export interface ServerModelEntry {

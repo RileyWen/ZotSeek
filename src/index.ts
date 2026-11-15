@@ -971,7 +971,7 @@ class ZotSeekPlugin {
       registerModelsResourceSubstitution();
       const reason = verifyModelsResourceSubstitution();
       if (reason !== null) {
-        // Not fatal: the bundled model resolves over chrome:// and still works.
+        // Not fatal: inference servers do not need this local-file mapping.
         // But every downloaded model is unloadable until this is fixed, so say
         // so at error level rather than leaving it to a later, opaque failure.
         this.logger.error(`models resource substitution is not usable (${reason}); downloaded models will not load`);

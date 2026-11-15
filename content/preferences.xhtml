@@ -207,6 +207,8 @@
       <menupopup/>
     </menulist>
   </hbox>
+  <button id="zotseek-download-model" label="Download selected model" hidden="true" />
+  <html:p style="font-size:11px;">Model weights are downloaded only when you choose to download them. You can also configure an inference server below.</html:p>
   <html:div id="zotseek-embeddingModel-coverage" style="margin-top:8px; font-size:12px;"></html:div>
   <html:div id="zotseek-embeddingModel-status" style="margin-top:4px; font-size:11px; opacity:.8;"></html:div>
 </groupbox>
@@ -222,7 +224,7 @@
   <label><html:h2>Inference servers</html:h2></label>
   <html:p style="font-size:11px;">
     Remote embedding sends indexed text and queries to your server. Remote reranking sends
-    queries and candidate passages. Built-in models continue to run on this computer.
+    queries and candidate passages. Downloaded local models run on this computer.
   </html:p>
   <html:h3>Embedding server</html:h3>
   <html:div style="display:grid; grid-template-columns:120px minmax(180px,420px); gap:6px; align-items:center;">

@@ -1,5 +1,5 @@
 /**
- * Model download manager for non-bundled embedding models.
+ * Model download manager for local embedding models.
  *
  * Downloads model files from Hugging Face into the Zotero profile and
  * registers a `resource://zotseek-models/` substitution so Transformers.js
@@ -119,7 +119,7 @@ export function registerModelsResourceSubstitution(): void {
  * A registration can be absent without anything having failed loudly: the
  * startup call may have thrown and been swallowed, or the substitution may have
  * been cleared later. Either way every downloaded model silently becomes
- * unloadable while the bundled one keeps working, and the user first learns of
+ * unloadable while server models keep working, and the user first learns of
  * it as a loader error or a 30-second worker timeout, far from the cause.
  *
  * Returns null when the mapping is usable, or a short reason when it is not.

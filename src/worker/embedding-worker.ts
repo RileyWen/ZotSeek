@@ -31,7 +31,7 @@ import { pipeline, env } from '@huggingface/transformers';
 // CRITICAL: Configure wasmPaths BEFORE any pipeline initialization
 env.backends.onnx.wasm.wasmPaths = 'chrome://zotseek/content/wasm/';
 
-// Configure for local/bundled operation
+// Configure for locally downloaded model weights
 env.allowRemoteModels = false;
 env.allowLocalModels = true;
 
@@ -79,7 +79,7 @@ const MODEL_OPTIONS = {
   // it and defaults to fp32 (onnx/model.onnx), a file we do not ship -- so
   // the dtype must be explicit or GPU loading always fails.
   dtype: 'q8' as const,
-  local_files_only: true,  // Only use local bundled files
+  local_files_only: true,  // Only use local downloaded files
 };
 
 // PERFORMANCE OPTIMIZATION: Smaller chunks = much faster embedding

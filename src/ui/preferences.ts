@@ -64,10 +64,10 @@ async function populateModelMenu(doc: any): Promise<void> {
   if (!popup) return;
   popup.replaceChildren();
   for (const m of getAllModels()) {
-    const onDisk = m.runtime === 'server' ? true : (m.bundled || await isModelOnDisk(m));
+    const onDisk = m.runtime === 'server' || await isModelOnDisk(m);
     const status = m.runtime === 'server'
       ? 'via server'
-      : (m.bundled ? 'Bundled' : (onDisk ? 'Downloaded' : `Download · ${m.approxSizeMB} MB`));
+      : (onDisk ? 'Downloaded' : `Download · ${m.approxSizeMB} MB`);
     const mi = doc.createXULElement('menuitem');
     mi.setAttribute('value', m.id);
     mi.setAttribute('label', `${m.label} · ${m.dimensions}d${m.multilingual ? ' · multilingual' : ''} · ${status}`);
@@ -77,6 +77,12 @@ async function populateModelMenu(doc: any): Promise<void> {
   const items = popup.querySelectorAll('menuitem');
   for (let i = 0; i < items.length; i++) {
     if (items[i].getAttribute('value') === active) { menu.selectedIndex = i; break; }
+  }
+  const download = doc.getElementById('zotseek-download-model');
+  const model = getModel(active);
+  if (download) {
+    download.hidden = !model || model.runtime === 'server' || await isModelOnDisk(model);
+    download.disabled = modelSwitchInProgress;
   }
 }
 
@@ -93,7 +99,9 @@ async function renderCoverage(doc: any): Promise<void> {
   el.appendChild(text);
   // When the active model doesn't cover the whole library yet, offer a button
   // to index the missing items (without having to switch models to get the prompt).
-  if (total > 0 && covered < total) {
+  const model = getModel(active);
+  const available = model && (model.runtime === 'server' || await isModelOnDisk(model));
+  if (available && total > 0 && covered < total) {
     const zs = (typeof Zotero !== 'undefined') ? (Zotero as any).ZotSeek : null;
     const busy = !!(zs && zs.indexing);
     const btn = doc.createElement('button') as any;
@@ -126,7 +134,7 @@ async function renderManageModels(doc: any): Promise<void> {
     (await vectorStoreSQLite.getPerModelStats()).map(s => [s.modelId, s]));
   for (const m of getAllModels()) {
     if (m.runtime !== 'server') {
-      const onDisk = m.bundled || await isModelOnDisk(m);
+      const onDisk = await isModelOnDisk(m);
       if (!onDisk) continue;
     }
     const label = doc.createElement('span');
@@ -147,13 +155,11 @@ async function renderManageModels(doc: any): Promise<void> {
       statsEl.textContent = 'not indexed';
     }
     const btn = doc.createElement('button') as any;
-    const removable = !m.bundled && m.id !== active;
+    const removable = m.id !== active;
     btn.textContent = 'Remove';
     btn.disabled = !removable;
     if (!removable) {
-      btn.title = m.bundled
-        ? 'Built-in model, included with ZotSeek and cannot be removed'
-        : 'Active model, switch to another model first to remove this one';
+      btn.title = 'Active model, switch to another model first to remove this one';
     }
     btn.addEventListener('click', async () => {
       const yes = Services.prompt.confirm(null, 'Remove model',
@@ -171,14 +177,59 @@ async function renderManageModels(doc: any): Promise<void> {
       if (docAlive(doc)) await populateModelMenu(doc);
     });
     const reason = doc.createElement('span');
-    reason.textContent = removable ? '' : (m.bundled ? 'Built-in' : 'Active');
+    reason.textContent = removable ? '' : 'Active';
     reason.style.cssText = 'font-size:11px;opacity:.6;white-space:nowrap;';
     host.append(label, statsEl, reason, btn);
   }
   const note = doc.createElement('div');
-  note.textContent = 'Remove deletes a downloaded model and its embeddings. The built-in model and the active model cannot be removed.';
+  note.textContent = 'Remove deletes a downloaded model and its embeddings. Switch to another model before removing the active model.';
   note.style.cssText = 'font-size:11px;opacity:.6;margin-top:8px;grid-column: 1 / -1;';
   host.appendChild(note);
+}
+
+/** Explicit selection/download only: startup never downloads model weights. */
+async function activateEmbeddingModel(doc: any, id: string | undefined): Promise<void> {
+  // Re-entrancy guard: two rapid selections must not race setModel + reindex
+  if (modelSwitchInProgress) return;
+  modelSwitchInProgress = true;
+  if (!id) { modelSwitchInProgress = false; return; }
+  const model = getModel(id);
+  if (!model) { modelSwitchInProgress = false; return; }
+  const download = doc.getElementById('zotseek-download-model');
+  if (download) download.disabled = true;
+  const statusEl = doc.getElementById('zotseek-embeddingModel-status');
+  try {
+    if (model.runtime !== 'server' && !(await isModelOnDisk(model))) {
+      if (!confirmDownload(model)) {
+        if (docAlive(doc)) await populateModelMenu(doc);
+        return;
+      }
+      if (docAlive(doc) && statusEl) statusEl.textContent = `Downloading ${model.label}...`;
+      await ensureModelDownloaded(model, (done, total) => {
+        if (docAlive(doc) && statusEl) statusEl.textContent = `Downloading ${model.label}: file ${done} of ${total}`;
+      });
+    }
+    await embeddingPipeline.setModel(id);   // persists the pref + reloads the worker
+    if (docAlive(doc)) {
+      if (statusEl) statusEl.textContent = '';
+      await populateModelMenu(doc);          // refresh status chips
+      await renderCoverage(doc);
+      await renderManageModels(doc);         // show a just-downloaded model in the manage list
+    }
+    // maybePromptReindex may trigger a long reindex; guard doc touches inside it
+    await maybePromptReindex(doc, id);
+  } catch (e: any) {
+    // Guard: statusEl may throw if the prefs window was closed during a long await
+    try {
+      if (docAlive(doc) && statusEl) statusEl.textContent = `Failed: ${e?.message || e}`;
+    } catch { /* prefs window gone, nothing to update */ }
+  } finally {
+    modelSwitchInProgress = false;
+    if (docAlive(doc)) {
+      const download = doc.getElementById('zotseek-download-model');
+      if (download) download.disabled = false;
+    }
+  }
 }
 
 /** Configuration fields are available before any authenticated request. */
@@ -577,44 +628,14 @@ class PreferencesManager {
     const modelMenu = doc.getElementById('zotseek-pref-embeddingModel') as any;
     if (modelMenu) {
       modelMenu.addEventListener('command', async () => {
-        // Re-entrancy guard: two rapid selections must not race setModel + reindex
-        if (modelSwitchInProgress) return;
-        modelSwitchInProgress = true;
         const id = modelMenu.selectedItem?.getAttribute('value');
-        if (!id) { modelSwitchInProgress = false; return; }
-        const model = getModel(id);
-        if (!model) { modelSwitchInProgress = false; return; }
-        const statusEl = doc.getElementById('zotseek-embeddingModel-status');
-        try {
-          if (model.runtime !== 'server' && !model.bundled && !(await isModelOnDisk(model))) {
-            if (!confirmDownload(model)) {
-              if (docAlive(doc)) await populateModelMenu(doc);
-              return;
-            }
-            if (docAlive(doc) && statusEl) statusEl.textContent = `Downloading ${model.label}...`;
-            await ensureModelDownloaded(model, (done, total) => {
-              if (docAlive(doc) && statusEl) statusEl.textContent = `Downloading ${model.label}: file ${done} of ${total}`;
-            });
-          }
-          await embeddingPipeline.setModel(id);   // persists the pref + reloads the worker
-          if (docAlive(doc)) {
-            if (statusEl) statusEl.textContent = '';
-            await populateModelMenu(doc);          // refresh status chips
-            await renderCoverage(doc);
-            await renderManageModels(doc);         // show a just-downloaded model in the manage list
-          }
-          // maybePromptReindex may trigger a long reindex; guard doc touches inside it
-          await maybePromptReindex(doc, id);
-        } catch (e: any) {
-          // Guard: statusEl may throw if the prefs window was closed during a long await
-          try {
-            if (docAlive(doc) && statusEl) statusEl.textContent = `Failed: ${e?.message || e}`;
-          } catch { /* prefs window gone, nothing to update */ }
-        } finally {
-          modelSwitchInProgress = false;
-        }
+        await activateEmbeddingModel(doc, id);
       });
     }
+
+    doc.getElementById('zotseek-download-model')?.addEventListener('command', () => {
+      void activateEmbeddingModel(doc, getActiveModelId());
+    });
 
     // Number inputs
     const numberInputs = [

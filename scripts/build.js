@@ -17,24 +17,20 @@ if (!fs.existsSync(buildDir)) {
 // Copy static files
 function copyStaticFiles() {
   const staticDirs = ['content', 'locale', 'skin'];
+  // Older builds included weights. Remove them even when the source directory
+  // has already been deleted, so an incremental build cannot repackage them.
+  fs.rmSync(path.resolve(buildDir, 'content/models'), { recursive: true, force: true });
 
   for (const dir of staticDirs) {
     const srcPath = path.resolve(__dirname, '..', dir);
     const destPath = path.resolve(buildDir, dir);
 
     if (fs.existsSync(srcPath)) {
-      fs.cpSync(srcPath, destPath, { recursive: true });
+      fs.cpSync(srcPath, destPath, {
+        recursive: true,
+        filter: (source) => source !== path.resolve(srcDir, '../content/models'),
+      });
       console.log(`Copied ${dir}/`);
-
-      // Special handling for models directory
-      if (dir === 'content') {
-        const modelsPath = path.resolve(srcPath, 'models');
-        if (fs.existsSync(modelsPath)) {
-          const destModelsPath = path.resolve(destPath, 'models');
-          fs.cpSync(modelsPath, destModelsPath, { recursive: true });
-          console.log('  - Copied bundled model files');
-        }
-      }
     }
   }
 

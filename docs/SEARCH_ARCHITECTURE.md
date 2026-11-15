@@ -1104,7 +1104,7 @@ ZotSeek uses a single source of truth — `src/core/model-registry.ts` — that 
 
 | Model ID | Label | Dims | Pooling | Prefixes | Bundled | Approx. size |
 |----------|-------|------|---------|----------|---------|--------------|
-| `nomic-embed-text-v1.5` | Nomic v1.5 (English, balanced) | 768 | mean | `search_query:` / `search_document:` | Yes | ~130 MB |
+| `nomic-embed-text-v1.5` | Nomic v1.5 (English, balanced) | 768 | mean | `search_query:` / `search_document:` | No | ~130 MB |
 | `paraphrase-multilingual-MiniLM-L12-v2` | MiniLM multilingual (small, fast) | 384 | mean | none | No | ~135 MB |
 | `multilingual-e5-base` | Multilingual E5 base | 768 | mean | `query:` / `passage:` | No | ~110 MB |
 | `bge-m3` | BGE-M3 (top multilingual) | 1024 | cls | none | No | ~570 MB |
@@ -1114,7 +1114,7 @@ Each `ModelConfig` specifies:
 - `pooling` — `mean` averages all token embeddings; `cls` uses the `[CLS]` token. Must match the model's training setup.
 - `queryPrefix` / `docPrefix` — instruction strings prepended to queries and documents respectively. Nomic and E5 use these to shift the embedding towards retrieval mode; MiniLM and BGE-M3 do not need them.
 - `onnxFile` — path within the Hugging Face repo to the quantized ONNX file.
-- `bundled` — `true` only for the default model shipped inside the XPI (`chrome://zotseek/content/models/`). Non-bundled models are downloaded into `zotseek-models/` inside the Zotero **profile** directory and served from `resource://zotseek-models/`.
+- `bundled` — `false` for every distributed model; the XPI contains no weights. All local models are downloaded on demand into `zotseek-models/` inside the Zotero **profile** directory and served from `resource://zotseek-models/`.
 
   Downloads used to go to the Zotero **data** directory, and models still there are read from `resource://zotseek-models-legacy/` so they keep working. The data directory is the one users relocate to a NAS, an external drive or a synced folder, and reading hundreds of MB of ONNX weights over a network share stalls the load outright, so weights (which are re-downloadable and are not user data) no longer follow the library.
 
@@ -1136,7 +1136,7 @@ Embeddings from different models live side-by-side in the `chunks` table but are
 
 ### Switching Models
 
-When the user changes the active model (`zotseek.embeddingModel` pref), the workflow is:
+Models are never downloaded at startup. The Settings **Download selected model** button and selecting a missing model both offer the existing explicit download confirmation, then load the model. When the user changes the active model (`zotseek.embeddingModel` pref), the workflow is:
 
 ```
 1. Persist new model_id via setActiveModelId()
@@ -1149,7 +1149,7 @@ When the user changes the active model (`zotseek.embeddingModel` pref), the work
    └── Results show only items indexed with the new model
 ```
 
-Items indexed with the previous model retain their embeddings. Switching back to that model restores its full result set instantly without re-indexing.
+Items indexed with the previous model retain their embeddings. Switching back to that model restores its full result set without re-indexing once its weights are available. Changing Nomic from bundled to downloaded retains the same ID, dimensions and prefixes, so existing Nomic indexes remain valid.
 
 ### Model-Aware Indexing and find_similar
 

@@ -2,6 +2,7 @@ import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 // Installs the Zotero stub as a side effect; must stay above the import below.
 import { installZoteroStub, removeZoteroStub } from './helpers/zotero-stub';
+import { EmbeddingPipeline } from '../src/core/embedding-pipeline';
 import {
   MODELS,
   DEFAULT_MODEL_ID,
@@ -48,7 +49,7 @@ describe('the curated model set', () => {
     assert.ok(getModel(DEFAULT_MODEL_ID), `${DEFAULT_MODEL_ID} is not a known model`);
   });
 
-  test('no bundled model id collides with the server namespace', () => {
+  test('no curated model id collides with the server namespace', () => {
     // model_id partitions the chunks table; a collision would mix vector spaces.
     for (const m of MODELS) {
       assert.ok(!m.id.startsWith('server:'), `${m.id} shadows the server namespace`);
@@ -120,8 +121,11 @@ describe('task prefixes and paths', () => {
     assert.equal(applyPrefix('cats', 'query', m), 'cats');
   });
 
-  test('bundled and downloaded models resolve to different roots', () => {
-    assert.notEqual(modelBasePath({ bundled: true } as any), modelBasePath({ bundled: false } as any));
+  test('all distributed ONNX models load downloaded files', () => {
+    for (const model of MODELS) {
+      assert.equal(model.bundled, false);
+      assert.match(modelBasePath(model), /^resource:\/\//);
+    }
   });
 });
 
@@ -189,10 +193,30 @@ describe('models that need their weights on disk', () => {
   // internal loader string naming a resource:// URL, which tells a user
   // nothing. These two let the pipeline fail with something actionable first.
 
-  test('bundled models never need a download', () => {
-    const bundled = MODELS.find((m) => m.bundled);
-    assert.ok(bundled, 'the registry should have at least one bundled model');
-    assert.equal(requiresLocalFiles(bundled!), false);
+  test('the unchanged default model needs downloaded weights', () => {
+    const model = getModel(DEFAULT_MODEL_ID)!;
+    assert.equal(model.id, 'nomic-embed-text-v1.5');
+    assert.equal(model.dimensions, 768);
+    assert.equal(model.bundled, false);
+    assert.equal(requiresLocalFiles(model), true);
+  });
+
+  test('missing default weights fail before starting a worker or downloading anything', async t => {
+    const globals = globalThis as any;
+    for (const name of ['PathUtils', 'IOUtils', 'ChromeWorker']) {
+      const saved = globals[name];
+      t.after(() => { if (saved === undefined) delete globals[name]; else globals[name] = saved; });
+    }
+    zotero.Profile = { dir: '/profile' };
+    zotero.DataDirectory = { dir: '/data' };
+    globals.PathUtils = { join: (...parts: string[]) => parts.join('/') };
+    globals.IOUtils = { exists: async () => false };
+    let workers = 0;
+    globals.ChromeWorker = class { constructor() { workers++; } };
+    const download = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected automatic download'); });
+    await assert.rejects(new EmbeddingPipeline().init(), /Download selected model/);
+    assert.equal(workers, 0);
+    assert.equal(download.mock.callCount(), 0);
   });
 
   test('non-bundled models do need their files present', () => {
@@ -211,6 +235,7 @@ describe('models that need their weights on disk', () => {
     const msg = missingModelMessage(model);
     assert.ok(msg.includes(model.label), 'names the model the user chose');
     assert.match(msg, /Settings/i, 'points somewhere the user can act');
+    assert.match(msg, /Download selected model/, 'names the explicit download action');
     assert.ok(!msg.includes('resource://'), 'does not leak the internal URL scheme');
     assert.ok(!/local_files_only/.test(msg), 'does not leak the Transformers.js wording');
   });
@@ -220,7 +245,7 @@ describe('models that need their weights on disk', () => {
 describe('models unreachable because the resource:// mapping is broken', () => {
   // Downloaded models are loaded over resource://zotseek-models/, a mapping the
   // plugin registers once at startup. If that registration fails, every
-  // downloaded model becomes unloadable while the bundled one keeps working,
+  // downloaded model becomes unloadable while server models keep working,
   // and nothing says so: the failure surfaces much later as a loader error or a
   // 30-second worker timeout, far from its cause.
 
@@ -241,6 +266,7 @@ describe('models unreachable because the resource:// mapping is broken', () => {
     const msg = brokenSubstitutionMessage(model, null);
     assert.ok(msg.length > 0);
     assert.ok(!msg.includes('null') && !msg.includes('undefined'), 'no placeholder leaks into user text');
+    assert.ok(!msg.includes('built-in model'), 'does not promise an unavailable fallback');
   });
 });
 
@@ -253,11 +279,10 @@ describe('where a downloaded model lives', () => {
   // practice, and the old location stays readable so nobody has to re-download.
   const downloaded = () => MODELS.find((m) => !m.bundled)!;
 
-  test('bundled models resolve over chrome://, wherever they are asked about', () => {
-    const bundled = MODELS.find((m) => m.bundled)!;
-    assert.match(modelBasePath(bundled), /^chrome:\/\//);
-    assert.match(modelBasePath(bundled, 'legacy'), /^chrome:\/\//,
-      'a bundled model is never in either downloaded location');
+  test('the default model uses the existing profile and legacy download paths', () => {
+    const model = getModel(DEFAULT_MODEL_ID)!;
+    assert.equal(modelBasePath(model), 'resource://zotseek-models/');
+    assert.equal(modelBasePath(model, 'legacy'), 'resource://zotseek-models-legacy/');
   });
 
   test('the two download locations resolve to different resource:// hosts', () => {

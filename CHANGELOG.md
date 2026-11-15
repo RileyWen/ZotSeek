@@ -9,6 +9,9 @@ All notable changes to ZotSeek - Semantic Search for Zotero will be documented i
 - Optional reranking for single-query and multi-query semantic/hybrid search, with explicit failures and preserved passage locations.
 - Project-local npm dependencies and cache configuration.
 
+### Changed
+- Local model weights, including the default Nomic model, now download on demand instead of shipping in the plugin. Settings offers an explicit download button; model IDs and existing indexes are retained. Builds discard stale model payloads before packaging.
+
 ### Fixed
 - API keys can be entered before connecting, and authenticated model discovery uses the configured key.
 - Search windows reload changed inference settings instead of keeping stale credentials or cached rankings.

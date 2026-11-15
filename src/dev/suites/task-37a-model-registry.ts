@@ -12,9 +12,9 @@ selfTest.register('task-37a-model-registry', async () => {
       assertEq(MODELS.length, 4);
       assertTrue(getModel(DEFAULT_MODEL_ID), 'default model missing from registry');
     }),
-    await scenario('only nomic is bundled', async () => {
+    await scenario('all curated weights download on demand', async () => {
       const bundled = MODELS.filter(m => m.bundled).map(m => m.id);
-      assertEq(bundled.join(','), 'nomic-embed-text-v1.5');
+      assertEq(bundled.length, 0);
     }),
     await scenario('dimensions are correct per model', async () => {
       assertEq(getModel('nomic-embed-text-v1.5')!.dimensions, 768);

@@ -14,7 +14,7 @@ Find similar papers by **meaning**, not just keywords. Local inference by defaul
 
 ## Features
 
-- 🔒 **Local by Default** - Built-in models work offline; remote inference is optional
+- 🔒 **Local by Default** - Downloaded models work offline; remote inference is optional
 - 🧠 **True Semantic Search** - Find papers by meaning, not just keywords
 - 🤖 **AI Agent Access (MCP)** - Let Claude Code and other MCP clients search your library, fully local and opt-in ([docs](docs/MCP.md))
 - 🔍 **Find Similar Documents** - Right-click any paper → discover related research
@@ -30,7 +30,7 @@ Find similar papers by **meaning**, not just keywords. Local inference by defaul
 - 📍 **Passage-Level Location** - Jump to exact page & paragraph in Full Document mode
 - ✅ **Multi-Select in Results** - Select multiple search results, right-click to add to collections
 - 📁 **Save Results as Collection** - One click saves the full result set into a new Zotero collection so you can revisit the list later without re-running the search
-- 🧩 **Selectable Embedding Models** - Choose from 4 curated local models, including multilingual options; non-bundled models download once from Hugging Face to your machine
+- 🧩 **Selectable Embedding Models** - Choose from 4 curated local models, including multilingual options; all model weights download once from Hugging Face to your machine
 - 🖥️ **Inference Servers (optional)** - Configure local or remote embedding and reranker services with separate models and Bearer API keys
 - 🔄 **Auto-Index** - Automatically index new papers when you add them to your library
 - 👥 **Group Libraries (opt-in)** - Extend indexing and search to your Zotero group libraries with the Index scope setting
@@ -52,20 +52,20 @@ ZotSeek is designed with privacy as a core principle:
 
 | Aspect | Guarantee |
 |--------|-----------|
-| **AI Model** | Default model bundled (~130MB); optional models download once from Hugging Face on demand — no API keys, no subscription |
-| **Processing** | Built-in inference runs locally; optional configured servers can be remote |
+| **AI Model** | No model weights in the plugin; local models download once from Hugging Face on demand — no API keys, no subscription |
+| **Processing** | Downloaded-model inference runs locally; optional configured servers can be remote |
 | **Your Papers** | Only indexes items from your local Zotero library |
 | **Network** | Zero network requests for search or indexing, unless you opt into an inference server or reranker (see below) |
 | **Storage** | Embeddings saved locally in `zotseek.sqlite` in your Zotero data folder |
-| **Offline** | Works completely offline after installation (or after the optional inference server has started) |
+| **Offline** | Works offline after a local model is downloaded (or while a local inference server is running) |
 
 **What this means:**
-- With built-in inference and reranking disabled, your research stays on your machine
-- Built-in inference needs no cloud service, API key or subscription
+- With a downloaded local model and remote reranking disabled, your research stays on your machine
+- Downloaded local models need no inference API key or subscription
 - No telemetry or usage tracking
 - Uninstalling the plugin removes all ZotSeek data
 
-**Optional inference servers:** local and remote HTTP/HTTPS services are supported only when explicitly configured. Remote embedding receives the text being indexed and search queries; remote reranking receives search queries, candidate titles and matched passages. API keys are stored in plain text in local Zotero preferences, are sent as Bearer tokens, and are not logged. Redirects are refused. The default built-in engine makes no inference network requests.
+**Optional inference servers:** local and remote HTTP/HTTPS services are supported only when explicitly configured. Remote embedding receives the text being indexed and search queries; remote reranking receives search queries, candidate titles and matched passages. API keys are stored in plain text in local Zotero preferences, are sent as Bearer tokens, and are not logged. Redirects are refused. The local engine makes no inference network requests after weights have been downloaded.
 
 ---
 
@@ -381,20 +381,20 @@ From 1.23.0 on, an item with a passage that fails to embed is not recorded as in
 
 ## Choose Your Embedding Model
 
-ZotSeek ships with a curated set of local embedding models. The default model is bundled and works immediately; other models download once from Hugging Face and are then available offline.
+ZotSeek includes a registry of local embedding models, but no model weights. All models, including the default Nomic model, download once from Hugging Face and are then available offline. Nothing is downloaded automatically at startup.
 
-Go to **Zotero → Settings → ZotSeek → Embedding Model** to pick the model that fits your library.
+Go to **Zotero → Settings → ZotSeek → Models → Embedding Model** to pick a model. For the currently selected default, click **Download selected model**. Selecting another missing model also offers a download. Alternatively, configure an inference server below; it needs no local weights. Existing indexes keep their model IDs, so removing bundled weights does not require re-indexing after downloading the same model.
 
 | Model | Dims | Multilingual | Approx. size | When to use |
 |-------|------|-------------|--------------|-------------|
-| **nomic-embed-text-v1.5** *(default, bundled)* | 768 | No | ~130 MB | English or mostly-English libraries. Strong all-around retrieval quality, no download needed. |
+| **nomic-embed-text-v1.5** *(default, download on demand)* | 768 | No | ~130 MB | English or mostly-English libraries. Strong all-around retrieval quality; download once before local use. |
 | **paraphrase-multilingual-MiniLM-L12-v2** | 384 | Yes | ~135 MB | Smaller and faster; good for hardware-constrained machines or mixed-language collections where speed matters more than top accuracy. |
 | **multilingual-e5-base** | 768 | Yes | ~110 MB | Balanced multilingual quality at the same 768-dimension space as the default. Good first choice for non-English libraries. |
 | **BGE-M3** | 1024 | Yes | ~570 MB | Highest-quality multilingual retrieval in the set. Worth the extra size for large, mixed-language collections where accuracy is paramount. |
 
-**Privacy:** models are downloaded once from Hugging Face directly to your Zotero profile directory. No library content is ever sent anywhere — inference runs entirely on your machine.
+**Privacy for downloaded models:** weights are downloaded once from Hugging Face directly to your Zotero profile directory. Local-model inference runs on your machine. Explicitly configured remote embedding and reranking services receive text as described below.
 
-**Coverage indicator:** below the model selector, Settings shows "N of M items searchable with the active model." When any items are missing coverage, an **Index remaining N** button appears. Clicking it indexes those items in the background while you continue working; the button shows "Indexing in the background..." and disables itself while the run is active.
+**Coverage indicator:** below the model selector, Settings shows "N of M items searchable with the active model." When the model is available and items are missing coverage, an **Index remaining N** button appears. Clicking it indexes those items in the background while you continue working; the button shows "Indexing in the background..." and disables itself while the run is active.
 
 **Three ways to index with a model (all preserve other models' embeddings):**
 1. The prompt shown immediately after you switch to a new model.
@@ -403,7 +403,7 @@ Go to **Zotero → Settings → ZotSeek → Embedding Model** to pick the model 
 
 **Switching models:** switching to a different model triggers a background re-index for items that have not yet been indexed with the new model. Items indexed with other models retain their embeddings — switching back is instant.
 
-**Manage downloaded models:** a "Manage downloaded models" panel in Settings shows per-model index statistics (items, chunks, and embedding storage) and lets you delete models you no longer need (this also removes that model's embeddings from the database). The built-in model and whichever model is currently active cannot be removed; each shows an inline reason ("Built-in" / "Active") with a tooltip explaining why.
+**Manage downloaded models:** a "Manage downloaded models" panel in Settings shows per-model index statistics (items, chunks, and embedding storage) and lets you delete models you no longer need (this also removes that model's embeddings from the database). The active model cannot be removed until you select another model or inference server; its row shows "Active" with a tooltip explaining why.
 
 ---
 
@@ -591,7 +591,7 @@ These are third-party projects, maintained by their authors and released under t
 4. Select the downloaded `.xpi` file.
 5. Restart Zotero when prompted.
 
-After installation, ZotSeek is ready to use — open **Zotero → Settings → ZotSeek** to configure it, then right-click a collection and choose **ZotSeek → "Update Entire Library"** to build your index.
+After installation, open **Zotero → Settings → ZotSeek → Models** and download the selected local model or configure an embedding server. Then right-click a collection and choose **ZotSeek → "Update Entire Library"** to build your index.
 
 **Updating:** ZotSeek checks for updates automatically. New releases are delivered through Zotero's built-in plugin update mechanism, so you'll be notified when a new version is available.
 
@@ -829,7 +829,7 @@ Tested on MacBook Pro M3:
 
 | Operation | Time |
 |-----------|------|
-| Model loading | ~1.5 seconds (bundled, 131MB) |
+| Model loading | ~1.5 seconds (local Nomic weights, after download) |
 | Index 1 chunk | ~3 seconds (optimized from ~45s) |
 | Index 10 papers (40 chunks) | ~2 minutes |
 | **First search** | ~130ms (loads cache) |
@@ -872,8 +872,8 @@ Note: If WebGPU is unavailable or fails, the plugin automatically falls back to 
 
 ## Limitations
 
-- **Default model is English-optimized** - The bundled nomic-embed-text-v1.5 is trained primarily on English text; switch to a multilingual model in Settings for non-English libraries (UI available in English and Chinese)
-- **Large plugin size** - ~131MB due to bundled AI model
+- **Default model is English-optimized** - The default nomic-embed-text-v1.5 is trained primarily on English text; switch to a multilingual model in Settings for non-English libraries (UI available in English and Chinese)
+- **Local models require an initial download** - The plugin contains no model weights. Download a model in Settings or configure an inference server before semantic search or indexing.
 - **CPU only (for now)** - GPU acceleration ready but waiting for Zotero/Firefox WebGPU support
 - **Zotero 8 or newer required** - As of v1.12.0, Zotero 7 is no longer supported. Users on Zotero 7 should upgrade to Zotero 8 or later, or stay on ZotSeek v1.11.x.
 
