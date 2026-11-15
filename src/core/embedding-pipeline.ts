@@ -5,7 +5,7 @@
  */
 
 import { Logger } from '../utils/logger';
-import { getActiveModel, getModel, ModelConfig, modelBasePath, setActiveModelId, applyPrefix,
+import { getActiveModel, getActiveModelId, getModel, ModelConfig, modelBasePath, setActiveModelId, applyPrefix,
   requiresLocalFiles, missingModelMessage, brokenSubstitutionMessage, legacyLocationMessage,
   ModelLocation } from './model-registry';
 import { findModelLocation, ensureModelsResourceSubstitution } from './model-download';
@@ -69,6 +69,7 @@ export class EmbeddingPipeline {
     if (this.ready && !this.isReady()) this.reset();
     if (this.ready) return;
     if (this.initPromise) return this.initPromise;
+    if (getActiveModelId() === 'none') throw new Error('Select a default Embedding model in ZotSeek settings');
     this.model = getActiveModel();
 
     this.initPromise = (async () => {
@@ -390,10 +391,17 @@ export class EmbeddingPipeline {
     return this.serverClient.embed(prefixed);
   }
 
+  serverSession(): { client: ServerEmbeddingClient; model: ModelConfig } {
+    if (!this.ready || this.model.runtime !== 'server') throw new Error('Server embedding pipeline is not ready');
+    const model = { ...this.model };
+    return { model, client: new ServerEmbeddingClient({ baseUrl: model.baseUrl!, serverModelName: model.serverModelName!, apiKey: model.apiKey, timeoutSeconds: model.timeoutSeconds }) };
+  }
+
   /**
    * Check if pipeline is ready
    */
   isReady(): boolean {
+    if (getActiveModelId() === 'none') return false;
     if (!this.ready) return false;
     const active = getActiveModel();
     if (active.id !== this.model.id) return false;

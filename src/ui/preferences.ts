@@ -1,3 +1,5 @@
+import { initSettingsWorkspace, selectSettingsTab } from './settings-workspace';
+import { ensureQdrant } from '../core/qdrant-process';
 /**
  * Preferences pane handler
  * Manages the preference window UI and interactions
@@ -6,344 +8,13 @@
 import { getZotero } from '../utils/zotero-helper';
 import { getString } from '../utils/locale';
 import { autoIndexManager } from '../core/auto-index-manager';
-import { getAllModels, getActiveModelId, getModel, removeServerModel, serverModelIdentity, getServerModelEntries, inferServerPrefixes, addServerModel } from '../core/model-registry';
-import { isModelOnDisk, ensureModelDownloaded, removeModelFiles } from '../core/model-download';
 import { vectorStoreSQLite } from '../core/vector-store-sqlite';
 import { embeddingPipeline } from '../core/embedding-pipeline';
-import { ServerEmbeddingClient } from '../core/server-embedding-client';
-import { inferenceBaseUrl, inferenceTimeout, InferenceHttpClient } from '../core/inference-http';
-import { getRerankerConfig, saveRerankerConfig, ServerRerankerClient } from '../core/reranker';
 
 declare const Services: any;
 declare const Zotero: any;
 
-/** Re-entrancy guard: prevents two rapid model-change events from racing. */
-let modelSwitchInProgress = false;
-
-/**
- * Returns true when the preferences document is still alive and usable.
- * Guards DOM touches after long awaits (e.g. after reindexForActiveModel
- * returns, the user may have closed the prefs window).
- */
-function docAlive(doc: any): boolean {
-  try { return !!doc && !!doc.getElementById; } catch { return false; }
-}
-
-function confirmDownload(model: any): boolean {
-  return Services.prompt.confirm(null, 'Download model',
-    `Selecting ${model.label} downloads about ${model.approxSizeMB} MB once from huggingface.co `
-    + `to your computer. None of your library is sent anywhere. Continue?`);
-}
-
-async function maybePromptReindex(doc: any, modelId: string): Promise<void> {
-  const { covered, total } = await vectorStoreSQLite.getCoverage(modelId);
-  if (total === 0 || covered >= total) return;
-  const missing = total - covered;
-  const yes = Services.prompt.confirm(null, 'Index remaining items',
-    `This model covers ${covered} of ${total} items. Index the remaining ${missing} `
-    + `in the background now? You can keep using Zotero while it runs.`);
-  if (yes) {
-    const zs = (typeof Zotero !== 'undefined') ? (Zotero as any).ZotSeek : null;
-    if (zs && zs.api && typeof zs.api.reindexForActiveModel === 'function') {
-      await zs.api.reindexForActiveModel();
-      // Guard: prefs window may have been closed while reindex ran
-      if (docAlive(doc)) await renderCoverage(doc);
-    } else {
-      if (docAlive(doc)) {
-        const statusEl = doc.getElementById('zotseek-embeddingModel-status');
-        if (statusEl) statusEl.textContent = 'Could not start indexing; try reopening preferences.';
-      }
-    }
-  }
-}
-
-async function populateModelMenu(doc: any): Promise<void> {
-  const menu = doc.getElementById('zotseek-pref-embeddingModel');
-  if (!menu) return;
-  const popup = menu.querySelector('menupopup');
-  if (!popup) return;
-  popup.replaceChildren();
-  for (const m of getAllModels()) {
-    const onDisk = m.runtime === 'server' || await isModelOnDisk(m);
-    const status = m.runtime === 'server'
-      ? 'via server'
-      : (onDisk ? 'Downloaded' : `Download · ${m.approxSizeMB} MB`);
-    const mi = doc.createXULElement('menuitem');
-    mi.setAttribute('value', m.id);
-    mi.setAttribute('label', `${m.label} · ${m.dimensions}d${m.multilingual ? ' · multilingual' : ''} · ${status}`);
-    popup.appendChild(mi);
-  }
-  const active = getActiveModelId();
-  const items = popup.querySelectorAll('menuitem');
-  for (let i = 0; i < items.length; i++) {
-    if (items[i].getAttribute('value') === active) { menu.selectedIndex = i; break; }
-  }
-  const download = doc.getElementById('zotseek-download-model');
-  const model = getModel(active);
-  if (download) {
-    download.hidden = !model || model.runtime === 'server' || await isModelOnDisk(model);
-    download.disabled = modelSwitchInProgress;
-  }
-}
-
-async function renderCoverage(doc: any): Promise<void> {
-  const active = getActiveModelId();
-  const { covered, total } = await vectorStoreSQLite.getCoverage(active);
-  const el = doc.getElementById('zotseek-embeddingModel-coverage');
-  if (!el) return;
-  el.replaceChildren();
-  const text = doc.createElement('span');
-  text.textContent = total === 0
-    ? 'No items indexed yet.'
-    : `${covered} of ${total} items searchable with the active model.`;
-  el.appendChild(text);
-  // When the active model doesn't cover the whole library yet, offer a button
-  // to index the missing items (without having to switch models to get the prompt).
-  const model = getModel(active);
-  const available = model && (model.runtime === 'server' || await isModelOnDisk(model));
-  if (available && total > 0 && covered < total) {
-    const zs = (typeof Zotero !== 'undefined') ? (Zotero as any).ZotSeek : null;
-    const busy = !!(zs && zs.indexing);
-    const btn = doc.createElement('button') as any;
-    btn.style.cssText = 'margin-left:8px;';
-    btn.textContent = busy ? 'Indexing in the background...' : `Index remaining ${total - covered}`;
-    btn.disabled = busy;
-    if (!busy) {
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        btn.textContent = 'Indexing in the background...';
-        try {
-          if (zs && zs.api && typeof zs.api.reindexForActiveModel === 'function') {
-            await zs.api.reindexForActiveModel();
-          }
-        } catch { /* progress + errors are surfaced by the indexing UI */ }
-        if (docAlive(doc)) await renderCoverage(doc);
-      });
-    }
-    el.appendChild(btn);
-  }
-}
-
-async function renderManageModels(doc: any): Promise<void> {
-  const host = doc.getElementById('zotseek-manageModels');
-  if (!host) return;
-  host.replaceChildren();
-  host.style.cssText = 'display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:6px 12px;align-items:center;';
-  const active = getActiveModelId();
-  const statsByModel = new Map(
-    (await vectorStoreSQLite.getPerModelStats()).map(s => [s.modelId, s]));
-  for (const m of getAllModels()) {
-    if (m.runtime !== 'server') {
-      const onDisk = await isModelOnDisk(m);
-      if (!onDisk) continue;
-    }
-    const label = doc.createElement('span');
-    const labelText = m.runtime === 'server'
-      ? `${m.label} · ${m.dimensions}d · via server (${m.baseUrl})`
-      : `${m.label} · ${m.dimensions}d`;
-    label.textContent = labelText;
-    label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-    label.title = labelText;
-    // Per-model index statistics (items / chunks / embedding storage).
-    const st = statsByModel.get(m.id);
-    const statsEl = doc.createElement('span');
-    statsEl.style.cssText = 'font-size:11px;opacity:.6;white-space:nowrap;';
-    if (st && st.chunks > 0) {
-      const mb = st.storageBytes / 1024 / 1024;
-      statsEl.textContent = `${st.items} items · ${st.chunks} chunks · ${mb >= 1 ? mb.toFixed(0) + ' MB' : '<1 MB'}`;
-    } else {
-      statsEl.textContent = 'not indexed';
-    }
-    const btn = doc.createElement('button') as any;
-    const removable = m.id !== active;
-    btn.textContent = 'Remove';
-    btn.disabled = !removable;
-    if (!removable) {
-      btn.title = 'Active model, switch to another model first to remove this one';
-    }
-    btn.addEventListener('click', async () => {
-      const yes = Services.prompt.confirm(null, 'Remove model',
-        m.runtime === 'server'
-          ? `Remove ${m.label} from ZotSeek and delete its embeddings from your library? The server itself is not touched.`
-          : `Remove ${m.label} files and its embeddings from your library?`);
-      if (!yes) return;
-      if (m.runtime === 'server') {
-        removeServerModel(m.id);
-      } else {
-        await removeModelFiles(m);
-      }
-      await vectorStoreSQLite.deleteModelEmbeddings(m.id);
-      if (docAlive(doc)) await renderManageModels(doc);
-      if (docAlive(doc)) await populateModelMenu(doc);
-    });
-    const reason = doc.createElement('span');
-    reason.textContent = removable ? '' : 'Active';
-    reason.style.cssText = 'font-size:11px;opacity:.6;white-space:nowrap;';
-    host.append(label, statsEl, reason, btn);
-  }
-  const note = doc.createElement('div');
-  note.textContent = 'Remove deletes a downloaded model and its embeddings. Switch to another model before removing the active model.';
-  note.style.cssText = 'font-size:11px;opacity:.6;margin-top:8px;grid-column: 1 / -1;';
-  host.appendChild(note);
-}
-
-/** Explicit selection/download only: startup never downloads model weights. */
-async function activateEmbeddingModel(doc: any, id: string | undefined): Promise<void> {
-  // Re-entrancy guard: two rapid selections must not race setModel + reindex
-  if (modelSwitchInProgress) return;
-  modelSwitchInProgress = true;
-  if (!id) { modelSwitchInProgress = false; return; }
-  const model = getModel(id);
-  if (!model) { modelSwitchInProgress = false; return; }
-  const download = doc.getElementById('zotseek-download-model');
-  if (download) download.disabled = true;
-  const statusEl = doc.getElementById('zotseek-embeddingModel-status');
-  try {
-    if (model.runtime !== 'server' && !(await isModelOnDisk(model))) {
-      if (!confirmDownload(model)) {
-        if (docAlive(doc)) await populateModelMenu(doc);
-        return;
-      }
-      if (docAlive(doc) && statusEl) statusEl.textContent = `Downloading ${model.label}...`;
-      await ensureModelDownloaded(model, (done, total) => {
-        if (docAlive(doc) && statusEl) statusEl.textContent = `Downloading ${model.label}: file ${done} of ${total}`;
-      });
-    }
-    await embeddingPipeline.setModel(id);   // persists the pref + reloads the worker
-    if (docAlive(doc)) {
-      if (statusEl) statusEl.textContent = '';
-      await populateModelMenu(doc);          // refresh status chips
-      await renderCoverage(doc);
-      await renderManageModels(doc);         // show a just-downloaded model in the manage list
-    }
-    // maybePromptReindex may trigger a long reindex; guard doc touches inside it
-    await maybePromptReindex(doc, id);
-  } catch (e: any) {
-    // Guard: statusEl may throw if the prefs window was closed during a long await
-    try {
-      if (docAlive(doc) && statusEl) statusEl.textContent = `Failed: ${e?.message || e}`;
-    } catch { /* prefs window gone, nothing to update */ }
-  } finally {
-    modelSwitchInProgress = false;
-    if (docAlive(doc)) {
-      const download = doc.getElementById('zotseek-download-model');
-      if (download) download.disabled = false;
-    }
-  }
-}
-
-/** Configuration fields are available before any authenticated request. */
-function initServerSection(doc: any): void {
-  const field = (id: string): any => doc.getElementById(`zotseek-${id}`);
-  const value = (id: string): string => field(id)?.value?.trim() || '';
-  const status = (kind: string, text: string) => { if (docAlive(doc)) field(`${kind}-status`).textContent = text; };
-  const config = (kind: string) => ({ baseUrl: inferenceBaseUrl(value(`${kind}-url`)),
-    serverModelName: value(`${kind}-model`), apiKey: value(`${kind}-apiKey`) || undefined,
-    timeoutSeconds: inferenceTimeout(Number(value(`${kind}-timeout`)), kind === 'server' ? 300 : 30) });
-  let generation = 0;
-  let rerankGeneration = 0;
-  let verifiedEmbedding: ReturnType<typeof config> & { dims: number } | null = null;
-  let verifiedReranker: ReturnType<typeof config> | null = null;
-  const invalidateEmbedding = () => { generation++; verifiedEmbedding = null; field('server-add').disabled = true; };
-  const invalidateReranker = () => { rerankGeneration++; verifiedReranker = null; field('reranker-save').disabled = field('reranker-enabled').checked; };
-
-  const populateSaved = () => {
-    const menu = field('server-saved');
-    menu.replaceChildren();
-    const empty = doc.createElementNS('http://www.w3.org/1999/xhtml', 'option'); empty.value = ''; empty.textContent = 'New server model'; menu.appendChild(empty);
-    for (const e of getServerModelEntries()) {
-      const option = doc.createElementNS('http://www.w3.org/1999/xhtml', 'option'); option.value = e.id; option.textContent = `${e.serverModelName} (${e.baseUrl})`; menu.appendChild(option);
-    }
-  };
-  populateSaved();
-  field('server-saved').addEventListener('change', () => {
-    invalidateEmbedding();
-    const entry = getServerModelEntries().find(e => e.id === value('server-saved'));
-    for (const [suffix, v] of Object.entries({ url: entry?.baseUrl || '', model: entry?.serverModelName || '',
-      apiKey: entry?.apiKey || '', timeout: entry?.timeoutSeconds || 300,
-      queryPrefix: entry?.queryPrefix || '', docPrefix: entry?.docPrefix || '' })) field(`server-${suffix}`).value = v;
-  });
-  for (const kind of ['server', 'reranker']) {
-    for (const suffix of ['url', 'apiKey', 'model', 'timeout']) {
-      field(`${kind}-${suffix}`).addEventListener('input', kind === 'server' ? invalidateEmbedding : invalidateReranker);
-    }
-    field(kind === 'server' ? 'server-test' : 'reranker-list').addEventListener('command', async () => {
-      const gen = kind === 'server' ? generation : rerankGeneration;
-      status(kind, 'Listing models... You can also enter the model name manually.');
-      try {
-        const models = await new InferenceHttpClient(config(kind)).listModels();
-        if (!docAlive(doc) || gen !== (kind === 'server' ? generation : rerankGeneration)) return;
-        const list = field(`${kind}-models`); list.replaceChildren();
-        for (const name of models) { const option = doc.createElementNS('http://www.w3.org/1999/xhtml', 'option'); option.value = name; list.appendChild(option); }
-        status(kind, `${models.length} model(s) listed. Enter or choose a model, then test it.`);
-      } catch (e: any) { if (gen === (kind === 'server' ? generation : rerankGeneration)) status(kind, `${e.message} You can enter the model name manually.`); }
-    });
-  }
-  field('server-model').addEventListener('change', () => {
-    const inferred = inferServerPrefixes(value('server-model'));
-    field('server-queryPrefix').value = inferred.queryPrefix; field('server-docPrefix').value = inferred.docPrefix;
-  });
-  field('server-probe').addEventListener('command', async () => {
-    invalidateEmbedding(); const gen = generation;
-    try {
-      const cfg = config('server');
-      if (!cfg.serverModelName) throw new Error('Enter an embedding model name');
-      status('server', 'Testing embedding...');
-      const dims = await new ServerEmbeddingClient(cfg).probe();
-      if (!docAlive(doc) || gen !== generation) return;
-      verifiedEmbedding = { ...cfg, dims }; field('server-add').disabled = false;
-      status('server', `${dims} dimensions. Review prefixes, then save. Select the model above to use it.`);
-    } catch (e: any) { if (gen === generation) status('server', e.message); }
-  });
-  field('server-add').addEventListener('command', async () => {
-    if (!verifiedEmbedding) return;
-    try {
-      const cfg = verifiedEmbedding;
-      const id = serverModelIdentity(cfg.serverModelName, cfg.baseUrl);
-      const existing = getServerModelEntries().find(e => e.id === id);
-      if (existing && (existing.dimensions !== cfg.dims || existing.queryPrefix !== field('server-queryPrefix').value
-        || existing.docPrefix !== field('server-docPrefix').value)) {
-        throw new Error('Dimensions or prefixes changed. Switch models, remove the old server model, then re-add and re-index it.');
-      }
-      addServerModel({ ...cfg, id, label: `${cfg.serverModelName} (server)`, dimensions: cfg.dims,
-        queryPrefix: field('server-queryPrefix').value, docPrefix: field('server-docPrefix').value });
-      // A changed token or timeout must also reach an already initialized pipeline.
-      if (getActiveModelId() === id) embeddingPipeline.reset();
-      populateSaved(); field('server-saved').value = id;
-      await populateModelMenu(doc); await renderManageModels(doc);
-      status('server', 'Saved. Select this model in the Embedding Model menu above to use it.');
-    } catch (e: any) { status('server', e.message); }
-  });
-  const saved = getRerankerConfig();
-  for (const [suffix, v] of Object.entries({ url: saved.baseUrl, apiKey: saved.apiKey || '', model: saved.serverModelName, timeout: saved.timeoutSeconds })) field(`reranker-${suffix}`).value = v;
-  field('reranker-enabled').checked = saved.enabled;
-  field('reranker-enabled').addEventListener('change', () => {
-    field('reranker-save').disabled = field('reranker-enabled').checked && !verifiedReranker;
-  });
-  // Disabling must remain possible when the service is unavailable.
-  if (!saved.enabled) field('reranker-save').disabled = false;
-  field('reranker-test').addEventListener('command', async () => {
-    invalidateReranker(); const gen = rerankGeneration;
-    try {
-      const cfg = config('reranker');
-      if (!cfg.serverModelName) throw new Error('Enter a reranker model name');
-      status('reranker', 'Testing reranker...');
-      await new ServerRerankerClient(cfg).rerank('machine learning', ['Machine learning is a subset of AI.', 'Bread is baked in an oven.']);
-      if (!docAlive(doc) || gen !== rerankGeneration) return;
-      verifiedReranker = cfg; field('reranker-save').disabled = false;
-      status('reranker', 'Test succeeded. Save settings to apply.');
-    } catch (e: any) { if (gen === rerankGeneration) status('reranker', e.message); }
-  });
-  field('reranker-save').addEventListener('command', () => {
-    try {
-      const enabled = field('reranker-enabled').checked;
-      if (enabled && !verifiedReranker) throw new Error('Test the reranker before enabling it');
-      // When disabling, keep the last saved connection, even if edited fields are invalid.
-      saveRerankerConfig({ ...(verifiedReranker || getRerankerConfig()), enabled });
-      status('reranker', enabled ? 'Saved. Reranking enabled.' : 'Saved. Reranking disabled.');
-    } catch (e: any) { status('reranker', e.message); }
-  });
-}
+function docAlive(doc:any):boolean { try { return !!doc?.getElementById; } catch { return false; } }
 
 /** Groups open by default; all others start collapsed. */
 const DEFAULT_OPEN_GROUPS = new Set(['zotseek-group-status', 'zotseek-group-models']);
@@ -428,13 +99,8 @@ class PreferencesManager {
       // Initialize preferences
       this.initPreferences();
 
-      // Populate model selector, coverage line, and manage-models list
-      await populateModelMenu(this.window.document);
-      await renderCoverage(this.window.document);
-      await renderManageModels(this.window.document);
-
-      // Local inference server section (issue #42)
-      initServerSection(this.window.document);
+      // Unified model library and native Qdrant controls.
+      initSettingsWorkspace(this.window.document);
 
       // Keep collapsible groups in sync with the Settings search field
       initPrefsGroupSearchSync(this.window.document);
@@ -623,19 +289,6 @@ class PreferencesManager {
         });
       }
     }
-
-    // Embedding model change: download-on-select, confirm, model-scoped re-index
-    const modelMenu = doc.getElementById('zotseek-pref-embeddingModel') as any;
-    if (modelMenu) {
-      modelMenu.addEventListener('command', async () => {
-        const id = modelMenu.selectedItem?.getAttribute('value');
-        await activateEmbeddingModel(doc, id);
-      });
-    }
-
-    doc.getElementById('zotseek-download-model')?.addEventListener('command', () => {
-      void activateEmbeddingModel(doc, getActiveModelId());
-    });
 
     // Number inputs
     const numberInputs = [
@@ -969,7 +622,8 @@ class PreferencesManager {
   private async rebuildIndex(): Promise<void> {
     const Z = getZotero();
     if (Z?.ZotSeek) {
-      await Z.ZotSeek.rebuildIndex();
+      try { await embeddingPipeline.init(); await ensureQdrant(); await Z.ZotSeek.rebuildIndex(); }
+      catch (e: any) { selectSettingsTab(this.window?.document, 'models'); Services.prompt.alert(this.window, 'ZotSeek', e.message); }
       // Stats will be refreshed after rebuild completes
     }
   }
@@ -977,10 +631,11 @@ class PreferencesManager {
   /**
    * Update the index
    */
-  private updateIndex(): void {
+  private async updateIndex(): Promise<void> {
     const Z = getZotero();
     if (Z?.ZotSeek) {
-      Z.ZotSeek.indexLibrary();
+      try { await embeddingPipeline.init(); await ensureQdrant(); Z.ZotSeek.indexLibrary(); }
+      catch (e: any) { selectSettingsTab(this.window?.document, 'models'); Services.prompt.alert(this.window, 'ZotSeek', e.message); }
       // Stats will be refreshed after indexing completes
     }
   }

@@ -556,7 +556,7 @@ export class HybridSearchEngine {
       }));
     } catch (error) {
       this.logger.error('Semantic search failed:', error);
-      return [];
+      throw error;
     }
   }
 

@@ -138,6 +138,7 @@ const buildOptions = {
     js: polyfillBanner,
   },
   define: {
+    '__ZOTSEEK_PROJECT_ROOT__': isDev ? JSON.stringify(path.resolve(__dirname, '..')) : 'null',
     'process.env.NODE_ENV': isDev ? '"development"' : '"production"',
   },
   external: [],
@@ -161,6 +162,7 @@ const workerBuildOptions = {
     js: polyfillBanner,
   },
   define: {
+    '__ZOTSEEK_PROJECT_ROOT__': isDev ? JSON.stringify(path.resolve(__dirname, '..')) : 'null',
     'process.env.NODE_ENV': isDev ? '"development"' : '"production"',
   },
   external: [],
@@ -178,6 +180,7 @@ const searchDialogBuildOptions = {
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   define: {
+    '__ZOTSEEK_PROJECT_ROOT__': isDev ? JSON.stringify(path.resolve(__dirname, '..')) : 'null',
     'process.env.NODE_ENV': isDev ? '"development"' : '"production"',
   },
   external: [],
@@ -195,6 +198,7 @@ const similarDocsBuildOptions = {
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   define: {
+    '__ZOTSEEK_PROJECT_ROOT__': isDev ? JSON.stringify(path.resolve(__dirname, '..')) : 'null',
     'process.env.NODE_ENV': isDev ? '"development"' : '"production"',
   },
   external: [],
@@ -212,6 +216,7 @@ const collectionExportDialogBuildOptions = {
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   define: {
+    '__ZOTSEEK_PROJECT_ROOT__': isDev ? JSON.stringify(path.resolve(__dirname, '..')) : 'null',
     'process.env.NODE_ENV': isDev ? '"development"' : '"production"',
   },
   external: [],

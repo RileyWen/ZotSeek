@@ -1,3 +1,7 @@
+import { synchronizeQdrant, beginQdrantRebuild, finishQdrantRebuild } from './core/qdrant-store';
+import { embedBatches } from './core/embedding-batches';
+import { applyPrefix } from './core/model-registry';
+import { ensureQdrant, stopQdrant, qdrantStatus, saveQdrantConfig, shutdownQdrant } from './core/qdrant-process';
 /**
  * ZotSeek - Semantic Search for Zotero
  *
@@ -184,7 +188,7 @@ interface EmbedChunksResult {
 }
 
 // One HTTP request carries up to this many chunks on the server runtime.
-const SERVER_EMBED_GROUP = 32;
+// Batch size and concurrency are stored per server model.
 
 /**
  * Embed a list of chunks with the active pipeline. Shared by the three
@@ -212,13 +216,16 @@ async function embedChunks(
   const failedItemIds = new Set<number>();
 
   if (embeddingPipeline.isServerBacked()) {
-    const modelId = getActiveModelId();
-    for (let i = 0; i < chunks.length; i += SERVER_EMBED_GROUP) {
-      const group = chunks.slice(i, i + SERVER_EMBED_GROUP);
-      const vectors = await embeddingPipeline.embedDocuments(group.map(c => c.text));
-      group.forEach((c, j) => embeddings.set(c.id, { embedding: vectors[j], modelId }));
-      await onProgress(Math.min(i + group.length, chunks.length));
-    }
+    const { model, client } = embeddingPipeline.serverSession();
+    let reported = 0;
+    const vectors = await embedBatches(chunks, {
+      batchSize: Math.max(1, Math.min(128, Math.floor(model.batchSize || 32))),
+      concurrency: Math.max(1, Math.min(8, Math.floor(model.concurrency || 2))),
+      embed: (group, signal) => client.embed(group.map(c => applyPrefix(c.text, 'doc', model)), 3, signal),
+      checkpoint: async () => { await onProgress(reported); },
+      progress: async (completed) => { reported = Math.max(reported, completed); await onProgress(reported); },
+    });
+    chunks.forEach((c, i) => embeddings.set(c.id, { embedding: vectors[i], modelId: model.id }));
     return { embeddings, failedChunks, failedItems, failedItemIds, reused: 0 };
   }
 
@@ -834,6 +841,9 @@ async function maybeOfferRepair(
  * Main plugin class
  */
 class ZotSeekPlugin {
+  public qdrantImporting = false;
+  private rebuilding = false;
+  private rebuildSucceeded = false;
   private info: PluginInfo | null = null;
   private logger: Logger;
   private zoteroAPI: ZoteroAPI;
@@ -1132,7 +1142,7 @@ class ZotSeekPlugin {
     const Z = getZotero();
 
     if (Z?.Prefs.get('zotseek.autoCompact', true) === false) return;
-    if (this.indexing) {
+    if (this.indexing || this.qdrantImporting) {
       this.logger.debug('Idle compaction skipped: indexing in progress');
       return;
     }
@@ -1729,31 +1739,17 @@ class ZotSeekPlugin {
 
     if (!confirmed) return;
 
-    // First clear the index
-    const progressWindow = new StableProgressWindow({
-      title: getString('indexing-rebuildingTitle'),
-    });
-
+    if(this.indexing) { this.showAlert(getString('indexing-alreadyInProgress'));return; }
     try {
-      progressWindow.updateProgress(getString('indexing-clearingExisting'), null);
-      await this.ensureStoreReady();
-
-      if (this.vectorStore) {
-        await this.vectorStore.clear();
-        this.logger.info('Index cleared for rebuild');
-        progressWindow.addLine(getString('indexing-existingCleared'), 'chrome://zotero/skin/tick.png');
-
-        // Close the progress window briefly
-        progressWindow.close();
-
-        // Now trigger re-indexing of the entire library
-        await this.onIndexLibrary();
-      }
-    } catch (error: any) {
-      this.logger.error(`Failed to rebuild index: ${error}`);
-      progressWindow.error(`Failed to rebuild index: ${error.message || error}`, true);
-      this.showAlert(`Failed to rebuild index: ${error.message || error}`);
-    }
+      await embeddingPipeline.init(); await ensureQdrant();
+      const model = embeddingPipeline.getModelInfo();
+      await beginQdrantRebuild(model.id,model.dimensions);
+      this.rebuilding = true; this.rebuildSucceeded = false;
+      await this.onIndexLibrary();
+      await finishQdrantRebuild(this.rebuildSucceeded);
+      if(!this.rebuildSucceeded) this.showAlert('Rebuild was not published because it was cancelled or some items could not be extracted. The previous Qdrant index is retained.');
+    } catch(error:any) { this.showAlert(`Rebuild failed; existing Qdrant index retained: ${error.message}`); }
+    finally { this.rebuilding = false; }
   }
 
   /**
@@ -1951,7 +1947,7 @@ class ZotSeekPlugin {
    * Index selected items for semantic search
    */
   private async onIndexSelected(): Promise<void> {
-    if (this.indexing) {
+    if (this.indexing || this.qdrantImporting) {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
     }
@@ -1974,7 +1970,7 @@ class ZotSeekPlugin {
    * Reference: https://windingwind.github.io/doc-for-zotero-plugin-dev/main/collection-operations.html
    */
   private async onIndexCollection(): Promise<void> {
-    if (this.indexing) {
+    if (this.indexing || this.qdrantImporting) {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
     }
@@ -2043,7 +2039,7 @@ class ZotSeekPlugin {
    */
 
   private async onIndexLibrary(): Promise<void> {
-    if (this.indexing) {
+    if (this.indexing || this.qdrantImporting) {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
     }
@@ -2091,7 +2087,7 @@ class ZotSeekPlugin {
    * are already there, and it is limited to the items that can gain from it.
    */
   private async onBackfillNotes(): Promise<void> {
-    if (this.indexing) {
+    if (this.indexing || this.qdrantImporting) {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
     }
@@ -2357,8 +2353,7 @@ class ZotSeekPlugin {
     const progressWindow = new StableProgressWindow({
       title: getString('indexing-title'),
       cancelCallback: () => {
-        this.indexing = false;
-        this.logger.info('Indexing cancelled by user');
+        this.logger.info('Indexing cancellation requested; waiting for in-flight tasks');
       }
     });
 
@@ -2367,6 +2362,8 @@ class ZotSeekPlugin {
       progressWindow.updateProgress(getString('indexing-initStorage'), null);
       await this.ensureStoreReady();
 
+      await embeddingPipeline.init();
+      await ensureQdrant();
       // Get indexing mode
       const indexingMode = getIndexingMode(Z);
       this.logger.info(`Indexing mode: ${indexingMode}`);
@@ -2389,7 +2386,7 @@ class ZotSeekPlugin {
           itemsToIndex.push(item);
           continue;
         }
-        const isIndexed = await this.vectorStore!.isIndexedByIdentity(identity.libraryKey, identity.itemKey);
+        const isIndexed = !this.rebuilding && await this.vectorStore!.isIndexedByIdentity(identity.libraryKey, identity.itemKey);
         if (!isIndexed) {
           itemsToIndex.push(item);
         }
@@ -2433,6 +2430,17 @@ class ZotSeekPlugin {
 
       this.logger.info(`Processing ${itemsToIndex.length} items in ${totalBatches} batches of ${CHECKPOINT_BATCH_SIZE}`);
 
+      const extract = async (offset: number) => {
+        const failures: string[] = [];
+        const raw = await textExtractor.extractChunksFromItems(itemsToIndex.slice(offset, offset + CHECKPOINT_BATCH_SIZE), indexingMode, undefined, p => {
+          if (progressWindow.isCancelled()) throw new Error('Cancelled by user');
+          if (p.status === 'error') failures.push(p.currentTitle);
+        });
+        return { raw, failures };
+      };
+      // A settled promise avoids unhandled rejections if embedding fails while
+      // the lookahead is reading a PDF. At most one next batch is buffered.
+      let lookahead: Promise<any> | null = null;
       for (let batchStart = 0; batchStart < itemsToIndex.length; batchStart += CHECKPOINT_BATCH_SIZE) {
         await progressWindow.waitIfPaused();
         if (progressWindow.isCancelled()) {
@@ -2447,29 +2455,13 @@ class ZotSeekPlugin {
         progressWindow.setHeadline(getString('indexing-batchExtracting', { current: batchNumber, total: totalBatches }));
         this.logger.info(`Batch ${batchNumber}/${totalBatches}: Extracting ${batchItems.length} items`);
 
-        const batchFailures: string[] = [];
-        const extractedRaw = await textExtractor.extractChunksFromItems(
-          batchItems,
-          indexingMode,
-          undefined,
-          (progress) => {
-            if (progressWindow.isCancelled()) {
-              throw new Error('Cancelled by user');
-            }
-            // An item that raised an error is not the same as one with no
-            // text, and the user can only act on the first if they are told
-            // which item it was (#54). currentTitle carries the description.
-            if (progress.status === 'error') {
-              batchFailures.push(progress.currentTitle);
-              return;
-            }
-            progressWindow.updateProgressWithETA(
-              `Batch ${batchNumber}/${totalBatches}: ${progress.currentTitle}`,
-              batchStart + progress.current,
-              itemsToIndex.length
-            );
-          }
-        );
+        const extractStarted = Date.now();
+        const settled = lookahead ? await lookahead : { value: await extract(batchStart) };
+        if (settled.error) throw settled.error;
+        const { raw: extractedRaw, failures: batchFailures }: Awaited<ReturnType<typeof extract>> = settled.value;
+        const prefetch = batchEnd < itemsToIndex.length ? batchEnd : null;
+        lookahead = prefetch === null ? null : (async () => { await progressWindow.waitIfPaused(); if (progressWindow.isCancelled()) throw new Error('Cancelled by user'); return extract(prefetch); })().then(value => ({ value }), error => ({ error }));
+        this.logger.info(`Extraction wait: ${Date.now()-extractStarted}ms`);
 
         if (batchFailures.length > 0) {
           const itemList = batchFailures.join(', ');
@@ -2510,6 +2502,7 @@ class ZotSeekPlugin {
         progressWindow.setHeadline(getString('indexing-batchEmbedding', { current: batchNumber, total: totalBatches }));
         this.logger.info(`Batch ${batchNumber}/${totalBatches}: Embedding ${batchChunks.length} chunks`);
 
+        const embeddingStarted = Date.now();
         const embedded = await embedChunksWithReuse(
           this.vectorStore!,
           extractedBatch,
@@ -2534,6 +2527,7 @@ class ZotSeekPlugin {
           { knownUnindexed: !isNoteBackfill }
         );
 
+        this.logger.info(`Embedding: ${Date.now() - embeddingStarted}ms`);
         if (embedded.failedChunks > 0) {
           const itemList = Array.from(embedded.failedItems).join(', ');
           this.logger.warn(`Batch ${batchNumber}: ${embedded.failedChunks} chunks failed embedding and were skipped in: ${itemList}; those items will be retried on the next run`);
@@ -2570,10 +2564,12 @@ class ZotSeekPlugin {
         // pre-existing chunks for the active model part of the same
         // transaction as the write, so an interruption can never leave an
         // item with its old chunks gone and no new ones.
+        const writeStarted = Date.now();
         await this.vectorStore!.putBatch(batchEmbeddings, {
           replaceItems: true,
           skipItemModelsFor: batchWrite.skipItemModelsFor,
         });
+        this.logger.info(`Qdrant write: ${Date.now() - writeStarted}ms`);
 
         // Refresh the index-status column for the items we just touched
         itemTreeIndexColumn.invalidate(extractedBatch.map(e => e.itemId));
@@ -2646,6 +2642,7 @@ class ZotSeekPlugin {
         );
       }
 
+      this.rebuildSucceeded = totalItemsFailed === 0 && totalItemsSkipped === 0;
       progressWindow.complete(getString('indexing-completeSuccess'), true);
 
       // Successful completion — clear the resume marker so the next startup
@@ -2678,9 +2675,9 @@ class ZotSeekPlugin {
    * Shows a progress indicator while running
    */
   private async indexItemsSilent(items: any[]): Promise<void> {
-    if (this.indexing) {
+    if (this.indexing || this.qdrantImporting) {
       for (const item of items) if (item?.id != null) deferredAutoIndexIds.add(item.id);
-      this.logger.debug(`Indexing already in progress: ${items.length} auto-index item(s) deferred until it ends`);
+      this.logger.debug(`Indexing/import already in progress: ${items.length} auto-index item(s) deferred until it ends`);
       return;
     }
 
@@ -3023,6 +3020,7 @@ class ZotSeekPlugin {
 
     // Stop auto-index manager
     autoIndexManager.stop();
+    await shutdownQdrant();
 
     // Unregister local MCP/REST endpoints and pref observer
     shutdownServerManager();
@@ -3051,7 +3049,7 @@ class ZotSeekPlugin {
    * confirms the background re-index prompt.
    */
   public async reindexForActiveModel(): Promise<void> {
-    if (this.indexing) {
+    if (this.indexing || this.qdrantImporting) {
       this.logger.debug('reindexForActiveModel: indexing already in progress, skipping');
       return;
     }
@@ -3200,6 +3198,7 @@ class ZotSeekPlugin {
 
   // Public API for other plugins/scripts
   public api = {
+    ensureQdrant, stopQdrant, qdrantStatus, saveQdrantConfig, getVectorStore, synchronizeQdrant,
     search: (query: string, options?: any) => searchEngine.search(query, options),
     findSimilar: (itemId: number, options?: any) => searchEngine.findSimilar(itemId, options),
     indexItems: (items: any[]) => this.indexItems(items),

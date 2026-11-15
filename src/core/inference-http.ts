@@ -6,6 +6,8 @@ export interface InferenceConfig {
   serverModelName: string;
   apiKey?: string;
   timeoutSeconds?: number;
+  batchSize?: number;
+  concurrency?: number;
 }
 
 export function inferenceBaseUrl(raw: string): string {
@@ -28,7 +30,7 @@ export function inferenceTimeout(value: unknown, fallback: number): number {
 export class InferenceHttpClient {
   constructor(protected cfg: InferenceConfig, private defaultTimeout = 30) {}
 
-  protected async request(path: string, init: { method: string; body?: string }, timeoutSeconds?: number): Promise<any> {
+  protected async request(path: string, init: { method: string; body?: string }, timeoutSeconds?: number, signal?: AbortSignal): Promise<any> {
     const url = `${inferenceBaseUrl(this.cfg.baseUrl)}/${path}`;
     let AC: typeof AbortController | undefined;
     if (typeof AbortController !== 'undefined') AC = AbortController;
@@ -37,6 +39,9 @@ export class InferenceHttpClient {
     const seconds = inferenceTimeout(timeoutSeconds ?? this.cfg.timeoutSeconds, this.defaultTimeout);
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.cfg.apiKey) headers.Authorization = `Bearer ${this.cfg.apiKey}`;
+    if (signal?.aborted) throw new Error('Cancelled by user');
+    const abort = () => controller?.abort();
+    signal?.addEventListener('abort', abort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -46,6 +51,7 @@ export class InferenceHttpClient {
             // Do not echo server bodies: they may contain credentials or library text.
             const error = new Error(`Inference request failed (HTTP ${response.status}). Check the API key, model and server settings.`) as Error & { status: number };
             error.status = response.status;
+            (error as any).retryAfter = response.headers.get('Retry-After');
             throw error;
           }
           return response.json();
@@ -58,9 +64,10 @@ export class InferenceHttpClient {
         }),
       ]);
     } catch (e: any) {
+      if (signal?.aborted) throw new Error('Cancelled by user');
       if (typeof e?.status === 'number' || /^Inference request timed out/.test(e?.message || '')) throw e;
       throw new Error('Inference request failed. Check the server address, network and response format.');
-    } finally { if (timer) clearTimeout(timer); }
+    } finally { if (timer) clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
 
   async listModels(): Promise<string[]> {

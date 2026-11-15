@@ -38,3 +38,6 @@ docs/superpowers/
 .superpowers/
 eval/
 .test-build/
+
+# Local runtime binaries, databases and logs
+runtime-data/

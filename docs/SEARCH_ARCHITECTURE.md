@@ -1,6 +1,6 @@
 # Search Architecture
 
-A comprehensive guide to how semantic and hybrid search works in ZotSeek.
+A guide to semantic and hybrid search. **Backend update:** the current branch uses Qdrant for vectors and SQLite for metadata/recovery. See [QDRANT.md](QDRANT.md) for the current storage, process, batch-indexing and migration behavior. Sections below describing the old SQLite vector cache document the earlier implementation; current searches do not use that full-scan path.
 
 ---
 

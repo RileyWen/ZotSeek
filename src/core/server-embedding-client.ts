@@ -17,14 +17,14 @@ export class ServerEmbeddingClient extends InferenceHttpClient {
     return (await this.embed(['zotseek probe'], 0))[0].length;
   }
 
-  async embed(input: string | string[], retries = 3): Promise<number[][]> {
+  async embed(input: string | string[], retries = 3, signal?: AbortSignal): Promise<number[][]> {
     const count = typeof input === 'string' ? 1 : input.length;
     if (!count) return [];
     for (let attempt = 0; ; attempt++) {
       try {
         const json = await this.request('embeddings', {
           method: 'POST', body: JSON.stringify({ model: this.cfg.serverModelName, input }),
-        });
+        }, undefined, signal);
         const data = Array.isArray(json?.data) ? [...json.data] : [];
         if (data.length !== count) throw new Error('Embedding response has an incorrect vector count');
         // Some local servers omit indices, but an indexed response must be complete.
@@ -41,8 +41,20 @@ export class ServerEmbeddingClient extends InferenceHttpClient {
       } catch (e: any) {
         // Only explicit server 5xx failures are retried; malformed vectors and
         // authentication/configuration errors require intervention.
-        if (e?.status >= 500 && attempt < retries) {
-          await new Promise(r => setTimeout(r, [2000, 5000, 15000][Math.min(attempt, 2)]));
+        if (e?.status === 413 && Array.isArray(input) && input.length > 1) {
+          const mid = Math.ceil(input.length/2);
+          return [...await this.embed(input.slice(0,mid), retries, signal), ...await this.embed(input.slice(mid), retries, signal)];
+        }
+        if ((e?.status >= 500 || e?.status === 429) && attempt < retries) {
+          if (signal?.aborted) throw new Error('Cancelled by user');
+          const header = e.retryAfter;
+          const requested = header ? (/^\d+$/.test(header) ? Number(header)*1000 : Date.parse(header)-Date.now()) : 0;
+          if (requested > 300000) throw new Error('Inference rate limit: retry after the server cooldown');
+          await new Promise<void>((resolve, reject) => {
+            const abort = () => { clearTimeout(timer); reject(new Error('Cancelled by user')); };
+            const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, Math.max(requested || 0, [2000, 5000, 15000][Math.min(attempt, 2)]));
+            signal?.addEventListener('abort', abort, { once: true });
+          });
           continue;
         }
         if (e?.status >= 500 || e?.message === 'Inference request failed. Check the server address, network and response format.') {

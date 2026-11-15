@@ -1,0 +1,256 @@
+/** Qdrant vectors + SQLite text/metadata. No global vector reads in application queries. */
+import { vectorStoreSQLite as local, PaperEmbedding } from './vector-store-sqlite';
+import { QdrantClient, match, qdrantNamespace, stableUUID } from './qdrant-client';
+import { getActiveModelId, getModel } from './model-registry';
+import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey, libraryKeyFromLocalID } from './identity-resolver';
+import type { SearchOptions, SearchResult } from './search-engine';
+declare const Zotero: any;
+const client = new QdrantClient();
+const docKey = (e: {
+    libraryKey: string;
+    itemKey: string;
+}) => JSON.stringify([e.libraryKey, e.itemKey]);
+export const aliasFor = (modelId: string) => qdrantNamespace() + stableUUID(modelId).replace(/-/g, '');
+const filterFor = (lk?: string, ik?: string) => ({ must: [...(lk ? [match('libraryKey', lk)] : []), ...(ik ? [match('itemKey', ik)] : [])] });
+const JOURNAL = 'qdrant.pending';
+let writing: Promise<any> = Promise.resolve();
+async function serial<T>(work: () => Promise<T>): Promise<T> {
+    const result = writing.then(work);
+    writing = result.catch(() => { });
+    return result;
+}
+export async function collectionFor(model: string, dims?: number): Promise<string> {
+    const alias = aliasFor(model);
+    if (!await client.exists(alias)) {
+        if (!dims)
+            return alias;
+        const physical = `${alias}_d${dims}`;
+        await client.create(physical, dims);
+        try {
+            await client.request('/collections/aliases', { actions: [{ create_alias: { collection_name: physical, alias_name: alias } }] });
+        }
+        catch (e) {
+            if (!await client.exists(alias))
+                throw e;
+        }
+    }
+    if (dims) {
+        const info = await client.request(`/collections/${alias}`);
+        if (info.config.params.vectors.size !== dims)
+            throw new Error('Qdrant vector dimension mismatch: create a different embedding model identity');
+    }
+    return alias;
+}
+async function metadataOnly(rows: PaperEmbedding[], replaceItems = true, skipItemModelsFor?: Set<string> | string[]) {
+    const skipSet = skipItemModelsFor ? new Set(skipItemModelsFor) : undefined;
+    await local.putBatch(rows.map(e => ({ ...e, embedding: [] })), { replaceItems, ...(skipSet ? { skipItemModelsFor: skipSet } : {}) });
+}
+async function applyWrite(op: any): Promise<void> {
+    if (op.type === 'put') {
+        const rows: PaperEmbedding[] = op.rows;
+        const model = rows[0].modelId;
+        const alias = op.target || await collectionFor(model, rows[0].embedding.length);
+        const revision = op.revision;
+        const docs = [...new Set(rows.map(docKey))];
+        await client.upsert(alias, rows.map(e => ({ id: stableUUID(JSON.stringify([model, docKey(e), revision, e.chunkIndex ?? 0])),
+            vector: e.embedding, payload: { ...e, embedding: undefined, itemId: undefined, libraryId: undefined,
+                documentKey: docKey(e), revision, published: false } })));
+        // Queries are blocked while this durable journal is present. Replaying any
+        // phase is idempotent, including after a remote success / local crash.
+        await client.request(`/collections/${alias}/points/payload?wait=true`, { payload: { published: true }, filter: { must: [match('revision', revision)] } });
+        if (op.replaceItems)
+            await client.remove(alias, { must: [match('documentKey', docs)], must_not: [match('revision', revision)] });
+        if (op.rebuild) {
+            await stageTable();
+            for (const e of rows)
+                await Zotero.DB.queryAsync('INSERT INTO zotseek.qdrant_rebuild (body) VALUES (?)', [JSON.stringify({ ...e, embedding: [] })]);
+        }
+        else
+            await metadataOnly(rows, op.replaceItems, op.skipItemModelsFor);
+    }
+    else if (op.type === 'rebuild') {
+        await publishRebuild(op);
+    }
+    else if (op.type === 'delete') {
+        for (const model of op.models)
+            await client.remove(aliasFor(model), op.filter);
+        if (op.scope === 'model')
+            await local.deleteModelEmbeddings(op.models[0]);
+        else if (op.scope === 'item')
+            await local.deleteItem(op.libraryKey, op.itemKey);
+        else
+            await local.deleteChunksForItem(op.libraryKey, op.itemKey, op.modelId);
+    }
+    else if (op.type === 'clear') {
+        await dropOwned();
+        await local.clear();
+    }
+}
+export async function recoverQdrantWrites(): Promise<void> {
+    await local.init();
+    const raw = await Zotero.DB.valueQueryAsync('SELECT value FROM zotseek.metadata WHERE key = ?', [JOURNAL]);
+    const pending = raw ? JSON.parse(raw) : null;
+    if (!pending)
+        return;
+    if (pending.type === 'import') {
+        const { finishImportedSnapshot } = await import('./qdrant-import');
+        await finishImportedSnapshot(pending.backup, pending.staged);
+        return;
+    }
+    await applyWrite(pending);
+    await local.setMetadata(JOURNAL, null);
+}
+async function write(op: any) {
+    return serial(async () => { await recoverQdrantWrites(); await local.setMetadata(JOURNAL, op); await applyWrite(op); await local.setMetadata(JOURNAL, null); });
+}
+export async function synchronizeQdrant() { await writing; await recoverQdrantWrites(); }
+async function readable() {
+    if (typeof window !== 'undefined' && Zotero.ZotSeek?.api?.synchronizeQdrant)
+        await Zotero.ZotSeek.api.synchronizeQdrant();
+    else
+        await synchronizeQdrant();
+}
+async function models(): Promise<string[]> { return (await local.getPerModelStats()).map(e => e.modelId); }
+async function dropOwned() {
+    const ns = qdrantNamespace();
+    for (const name of await client.collections())
+        if (name.startsWith(ns))
+            await client.drop(name);
+}
+export async function putQdrant(rows: PaperEmbedding[], options?: {
+    replaceItems?: boolean;
+    skipItemModelsFor?: Set<string>;
+}) {
+    if (!rows.length)
+        return;
+    const skipList = options?.skipItemModelsFor ? [...options.skipItemModelsFor] : undefined;
+    for (const model of [...new Set(rows.map(e => e.modelId))]) {
+        const batch = rows.filter(e => e.modelId === model);
+        const dims = batch[0].embedding.length;
+        if (!dims || batch.some(e => e.embedding.length !== dims || e.embedding.some(n => !Number.isFinite(n))))
+            throw new Error('Invalid vectors: refusing to publish an incomplete index');
+        const staging = rebuildState();
+        await write({ type: 'put', target: staging?.model === model ? staging.physical : undefined, rebuild: staging?.model === model, rows: batch, replaceItems: !!options?.replaceItems, ...(skipList?.length ? { skipItemModelsFor: skipList } : {}), revision: stableUUID(JSON.stringify(batch.map(e => [e.itemKey, e.contentHash, e.indexedAt, e.chunkIndex]))) });
+    }
+}
+export async function queryQdrant(vector: number[], options: SearchOptions = {}, excludedDocs: string[] = []): Promise<SearchResult[]> {
+    await readable();
+    const alias = await collectionFor(getActiveModelId());
+    if (!await client.exists(alias)) {
+        const coverage = await local.getCoverage(getActiveModelId());
+        if (coverage.covered > 0)
+            throw new Error('An old SQLite index exists. Import it in Vector database settings, or rebuild the index into Qdrant.');
+        return [];
+    }
+    const must: any[] = [match('published', true)];
+    const must_not: any[] = [match('libraryKey', 'orphan')];
+    if (options.libraryId !== undefined) {
+        const lk = libraryKeyFromLocalID(options.libraryId);
+        if (!lk)
+            return [];
+        must.push(match('libraryKey', lk));
+    }
+    for (const id of options.excludeItemIds || []) {
+        const item = Zotero.Items.get(id);
+        const ident = identityFromItem(item);
+        if (ident)
+            excludedDocs.push(docKey(ident));
+    }
+    if (excludedDocs.length)
+        must_not.push(match('documentKey', excludedDocs));
+    const points = await client.query(alias, vector, { must, must_not }, options.topK ?? 20, !options.returnAllChunks, options.minSimilarity ?? 0.3);
+    return Promise.all(points.map(async (p: any) => {
+        const e = p.payload;
+        const itemPk = await Zotero.DB.valueQueryAsync('SELECT item_pk FROM zotseek.items WHERE library_key = ? AND item_key = ?', [e.libraryKey, e.itemKey]);
+        return { ...e, itemPk: Number(itemPk) || e.itemPk || 0, itemId: localItemIDFromIdentity(e) ?? undefined,
+            libraryId: localLibraryIDFromKey(e.libraryKey) ?? undefined, similarity: p.score, matchedChunkIndex: e.chunkIndex ?? 0 };
+    }));
+}
+export async function qdrantItemChunks(libraryKey: string, itemKey: string, model = getActiveModelId()): Promise<PaperEmbedding[]> {
+    await readable();
+    const points = await client.scroll(aliasFor(model), { must: [...filterFor(libraryKey, itemKey).must, match('published', true)] });
+    const pk = await Zotero.DB.valueQueryAsync('SELECT item_pk FROM zotseek.items WHERE library_key = ? AND item_key = ?', [libraryKey, itemKey]);
+    return points.map(p => ({ ...p.payload, embedding: p.vector || [], itemPk: Number(pk) || 0,
+        itemId: localItemIDFromIdentity(p.payload) ?? undefined, libraryId: localLibraryIDFromKey(libraryKey) ?? undefined }));
+}
+export async function deleteQdrantModel(modelId: string) {
+    await write({ type: 'delete', scope: 'model', models: [modelId], filter: {}, modelId });
+}
+const overrides: Record<string, any> = {
+    putBatch: putQdrant,
+    put: (e: PaperEmbedding) => putQdrant([e]),
+    clear: () => write({ type: 'clear' }),
+    getAll: () => { throw new Error('Global vector loading is disabled. Use Qdrant query or the explicit SQLite importer.'); },
+    getByLibrary: () => { throw new Error('Global vector loading is disabled'); },
+    getByLibraryKey: () => { throw new Error('Global vector loading is disabled'); },
+    getItemChunksByIdentity: qdrantItemChunks,
+    getByIdentity: async (lk: string, ik: string) => (await qdrantItemChunks(lk, ik)).sort((a, b) => (a.chunkIndex ?? 0) - (b.chunkIndex ?? 0))[0],
+    getChunkTextEmbeddings: async (lk: string, ik: string, model: string) => new Map((await qdrantItemChunks(lk, ik, model)).map(e => [e.chunkText || '', e.embedding])),
+    deleteItem: async (lk: string, ik: string) => write({ type: 'delete', scope: 'item', libraryKey: lk, itemKey: ik, models: await models(), filter: filterFor(lk, ik) }),
+    deleteChunksForItem: async (lk: string, ik: string, modelId?: string) => write({ type: 'delete', scope: 'chunks', libraryKey: lk, itemKey: ik, modelId, models: modelId ? [modelId] : await models(), filter: filterFor(lk, ik) }),
+};
+for (const method of ['getItemChunks', 'get', 'deleteItemChunks', 'delete'])
+    overrides[method] = async (id: number, modelId?: string) => {
+        const ident = identityFromItem(Zotero.Items.get(id));
+        if (!ident)
+            return method.startsWith('get') ? undefined : undefined;
+        const target = { getItemChunks: 'getItemChunksByIdentity', get: 'getByIdentity', deleteItemChunks: 'deleteChunksForItem', delete: 'deleteItem' }[method]!;
+        return overrides[target](ident.libraryKey, ident.itemKey, modelId);
+    };
+export const qdrantStore = new Proxy(local, { get(target, key: string) { return overrides[key] || (typeof (target as any)[key] === 'function' ? (target as any)[key].bind(target) : (target as any)[key]); } });
+/** A rebuild writes a shadow collection and text staging table, leaving the live alias intact. */
+function rebuildState(): any { try {
+    return JSON.parse(Zotero.Prefs.get('zotseek.qdrantRebuild', true) || 'null');
+}
+catch {
+    return null;
+} }
+async function stageTable() { await local.init(); await Zotero.DB.queryAsync('CREATE TABLE IF NOT EXISTS zotseek.qdrant_rebuild (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL)'); }
+export async function beginQdrantRebuild(model: string, dims: number) {
+    await synchronizeQdrant();
+    await stageTable();
+    const physical = `${aliasFor(model)}_rebuild_${Date.now().toString(36)}`;
+    await client.create(physical, dims);
+    await Zotero.DB.queryAsync('DELETE FROM zotseek.qdrant_rebuild');
+    Zotero.Prefs.set('zotseek.qdrantRebuild', JSON.stringify({ model, physical }), true);
+}
+async function publishRebuild(op: any) {
+    await local.deleteModelEmbeddings(op.model);
+    let offset = 0;
+    for (;;) {
+        const bodies = await Zotero.DB.columnQueryAsync('SELECT body FROM zotseek.qdrant_rebuild ORDER BY id LIMIT 128 OFFSET ?', [offset]);
+        if (!bodies?.length)
+            break;
+        await metadataOnly(bodies.map((s: string) => JSON.parse(s)), false);
+        offset += bodies.length;
+    }
+    const alias = aliasFor(op.model);
+    const aliases = (await client.request('/aliases')).aliases;
+    const actions: any[] = [];
+    if (aliases.some((a: any) => a.alias_name === alias))
+        actions.push({ delete_alias: { alias_name: alias } });
+    actions.push({ create_alias: { collection_name: op.physical, alias_name: alias } });
+    await client.request('/collections/aliases', { actions });
+    Zotero.Prefs.clear('zotseek.qdrantRebuild', true);
+}
+export async function finishQdrantRebuild(success: boolean) {
+    await writing;
+    const state = rebuildState();
+    if (!state)
+        return;
+    if (!success) {
+        // Complete any staged request first; its explicit target remains the shadow collection.
+        try {
+            await recoverQdrantWrites();
+            await client.drop(state.physical);
+        }
+        finally {
+            Zotero.Prefs.clear('zotseek.qdrantRebuild', true);
+        }
+        return;
+    }
+    const op = { type: 'rebuild', ...state };
+    await local.setMetadata(JOURNAL, op);
+    await publishRebuild(op);
+    await local.setMetadata(JOURNAL, null);
+}

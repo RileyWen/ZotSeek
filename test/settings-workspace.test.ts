@@ -1,0 +1,90 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Window } from 'happy-dom';
+import { join } from 'node:path';
+import { installZoteroStub } from './helpers/zotero-stub';
+import { initSettingsWorkspace } from '../src/ui/settings-workspace';
+import { saveService } from '../src/core/model-profiles';
+test('settings workflow: discovered model is selectable, saved defaults are explicit, rename and reranker deletion work', async (t) => {
+    const z = installZoteroStub();
+    z.locale = 'en-US';
+    z.Profile = { dir: '/profile' };
+    z.DataDirectory = { dir: '/data' };
+    z.ZotSeek = { api: { qdrantStatus: () => ({ status: 'Stopped', log: '' }) } };
+    const g = globalThis as any;
+    g.PathUtils = { join };
+    g.IOUtils = { exists: async () => false };
+    g.Services = { prompt: { confirm: () => true, prompt: (_w: any, _title: any, _msg: any, out: any) => { out.value = 'My campus embedding'; return true; } } };
+    const oldFetch = g.fetch;
+    g.fetch = async (url: string, init: any) => {
+        assert.equal(init.headers.Authorization, 'Bearer fake-key');
+        if (String(url).endsWith('/models'))
+            return new Response(JSON.stringify({ data: [{ id: 'Qwen3-Embedding-8B' }, { id: 'Qwen3-Reranker-8B' }] }));
+        if (String(url).endsWith('/embeddings'))
+            return new Response(JSON.stringify({ data: [{ index: 0, embedding: [1, 0, 0] }] }));
+        if (String(url).endsWith('/rerank'))
+            return new Response(JSON.stringify({ results: [{ index: 0, relevance_score: .9 }, { index: 1, relevance_score: .1 }] }));
+        throw new Error('Unexpected network request');
+    };
+    const win = new Window();
+    const doc: any = win.document;
+    doc.body.innerHTML = '<div id="zotseek-preferences"><details class="zotseek-prefs-group" id="zotseek-group-status"></details><details class="zotseek-prefs-group" id="zotseek-group-models"></details><details class="zotseek-prefs-group" id="zotseek-group-indexing"></details><details class="zotseek-prefs-group" id="zotseek-group-search"></details></div>';
+    t.after(async () => { g.fetch = oldFetch; for (const name of ['PathUtils', 'IOUtils', 'Services'])
+        delete g[name]; await win.happyDOM.close(); });
+    saveService({ id: 'campus', label: 'Campus', baseUrl: 'https://test.invalid/v1', apiKey: 'fake-key' });
+    initSettingsWorkspace(doc);
+    const until = async (fn: () => boolean) => { for (let i = 0; i < 50; i++) {
+        if (fn())
+            return;
+        await new Promise(r => setTimeout(r, 2));
+    } assert.ok(fn(), 'UI action did not settle'); };
+    const card = (title: string) => [...doc.querySelectorAll('.qs-card')].find((e: any) => e.querySelector('h3')?.textContent === title);
+    const field = (parent: any, name: string) => [...parent.querySelectorAll('label')].find((e: any) => e.querySelector('span')?.textContent === name).querySelector('input,select');
+    const button = (parent: any, label: string) => [...parent.querySelectorAll('button')].find((b: any) => b.textContent === label);
+    const event = (input: any, name = 'input') => input.dispatchEvent(new win.Event(name, { bubbles: true }));
+    await until(() => card('Add or edit a model')?.querySelectorAll('select')[0].options.length === 2);
+    doc.getElementById('qs-tab-models').click();
+    assert.equal(card('Default models').parentElement.hidden, false);
+    const add = card('Add or edit a model'), defaults = card('Default models');
+    button(card('Model library'), 'Add model').click();
+    assert.equal(add.hidden, false);
+    const connection = field(add, 'Connection');
+    connection.value = 'campus';
+    event(connection);
+    button(add, 'Fetch models').click();
+    await until(() => field(add, 'Available models').options.length === 3);
+    const discovered = field(add, 'Available models');
+    discovered.value = 'Qwen3-Embedding-8B';
+    event(discovered, 'change');
+    assert.equal(field(add, 'API model ID').value, 'Qwen3-Embedding-8B');
+    field(add, 'Set as default').checked = true;
+    button(add, 'Test model').click();
+    await until(() => !button(add, 'Save model').disabled);
+    button(add, 'Save model').click();
+    await until(() => field(defaults, 'Embedding').value.startsWith('server:'));
+    const embeddingId = field(defaults, 'Embedding').value;
+    let row = [...card('Model library').querySelectorAll('.qs-model-row')].find((e: any) => e.textContent.includes('Qwen3-Embedding-8B'));
+    button(row, 'Rename').click();
+    await until(() => field(defaults, 'Embedding').selectedOptions[0].textContent === 'My campus embedding');
+    assert.equal(field(defaults, 'Embedding').value, embeddingId, 'renaming does not change vector identity');
+    button(card('Model library'), 'Add model').click();
+    field(add, 'Purpose').value = 'reranker';
+    event(field(add, 'Purpose'), 'change');
+    field(add, 'API model ID').value = 'Qwen3-Reranker-8B';
+    event(field(add, 'API model ID'));
+    field(add, 'Display name').value = 'My reranker';
+    field(add, 'Set as default').checked = true;
+    button(add, 'Test model').click();
+    await until(() => !button(add, 'Save model').disabled);
+    button(add, 'Save model').click();
+    await until(() => field(defaults, 'Reranker').options.length === 2 && field(defaults, 'Reranker').value !== '');
+    row = [...card('Model library').querySelectorAll('.qs-model-row')].find((e: any) => e.textContent.includes('My reranker'));
+    button(row, 'Delete config').click();
+    await until(() => doc.querySelector('.qs-status').textContent.includes('another default'));
+    field(defaults, 'Reranker').value = '';
+    event(field(defaults, 'Reranker'), 'change');
+    await until(() => field(defaults, 'Reranker').value === '' && !![...card('Model library').querySelectorAll('.qs-model-row')].find((e: any) => e.textContent.includes('My reranker')));
+    row = [...card('Model library').querySelectorAll('.qs-model-row')].find((e: any) => e.textContent.includes('My reranker'));
+    button(row, 'Delete config').click();
+    await until(() => field(defaults, 'Reranker').options.length === 1);
+});

@@ -1,15 +1,7 @@
-/**
- * Storage Factory - Provides the SQLite vector store
- *
- * SQLite is the only supported storage backend:
- * - O(1) indexed lookups
- * - In-memory caching with pre-normalized Float32Arrays for fast search
- * - Lower memory usage (loads on demand)
- * - Atomic updates (single row INSERT/UPDATE)
- * - Uses separate database file (zotseek.sqlite) attached to Zotero's connection
- */
+/** Qdrant vector index with local SQLite metadata and recovery records. */
 
-import { vectorStoreSQLite } from './vector-store-sqlite';
+declare const Zotero: any;
+import { qdrantStore } from './qdrant-store';
 
 // Re-export types from SQLite store
 export type { PaperEmbedding, VectorStoreStats, ItemIndexStatus } from './vector-store-sqlite';
@@ -70,5 +62,6 @@ export interface IVectorStore {
  * Get the vector store (SQLite-based)
  */
 export function getVectorStore(): IVectorStore {
-  return vectorStoreSQLite as IVectorStore;
+  if (typeof window !== 'undefined' && Zotero.ZotSeek?.api?.getVectorStore) return Zotero.ZotSeek.api.getVectorStore();
+  return qdrantStore as IVectorStore;
 }

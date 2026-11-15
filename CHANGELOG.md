@@ -5,6 +5,9 @@ All notable changes to ZotSeek - Semantic Search for Zotero will be documented i
 ## [1.100.1] - 2026-11-15
 
 ### Added
+- Native, on-demand Qdrant process management with configured executable/data paths; ANN retrieval replaces client-side full-library vector scans. Explicit SQLite snapshot import and shadow-collection rebuilds preserve recovery paths.
+- Unified model and service library with visible model discovery, multiple rerankers, friendly names and independent defaults.
+- Configurable remote embedding batch/concurrency, bounded extraction lookahead, cancellation and rate-limit handling.
 - Independent embedding and reranker server settings with Bearer authentication, remote API URLs, editable model names and timeouts.
 - Optional reranking for single-query and multi-query semantic/hybrid search, with explicit failures and preserved passage locations.
 - Project-local npm dependencies and cache configuration.

@@ -214,7 +214,7 @@ describe('models that need their weights on disk', () => {
     let workers = 0;
     globals.ChromeWorker = class { constructor() { workers++; } };
     const download = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected automatic download'); });
-    await assert.rejects(new EmbeddingPipeline().init(), /Download selected model/);
+    await assert.rejects(new EmbeddingPipeline().init(), /Download/);
     assert.equal(workers, 0);
     assert.equal(download.mock.callCount(), 0);
   });
@@ -235,7 +235,7 @@ describe('models that need their weights on disk', () => {
     const msg = missingModelMessage(model);
     assert.ok(msg.includes(model.label), 'names the model the user chose');
     assert.match(msg, /Settings/i, 'points somewhere the user can act');
-    assert.match(msg, /Download selected model/, 'names the explicit download action');
+    assert.match(msg, /Download/, 'names the explicit download action');
     assert.ok(!msg.includes('resource://'), 'does not leak the internal URL scheme');
     assert.ok(!/local_files_only/.test(msg), 'does not leak the Transformers.js wording');
   });

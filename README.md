@@ -150,7 +150,7 @@ When you right-click → "Find Similar Documents":
 
 ```
   1. Load the selected paper's embedding
-  2. Compare against all indexed papers (cached in memory)
+  2. Query Qdrant for nearest passages, grouped by paper
   3. Rank by semantic similarity
   4. Show top results
 ```
@@ -421,6 +421,8 @@ Reranking applies to semantic and hybrid searches in the dialog, REST and MCP; k
 
 REST/MCP search results add `scoreType` (`reranker`, `rrf`, `semantic`, or `keyword`) and optional `rerankScore`/`rerankRank`. `score` follows the actual ranking; original component scores remain available. Reranker scores are not probabilities or cosine similarity percentages.
 
+**Local vector database:** choose the Qdrant executable and data directory in Settings → Vector database; see [setup instructions](docs/QDRANT.md). Development uses `runtime-data/qdrant/bin/` and `runtime-data/qdrant/data/`.
+
 **Development dependencies:** run `npm ci` in the repository. Packages live in `node_modules/`, npm cache in `.cache/npm/`; neither is committed. `.env.local` is also ignored. Development checks can read `PKU_GATEWAY_API_KEY` from that file, but the key is never bundled into the XPI. Configure runtime credentials in Zotero settings.
 
 
@@ -492,39 +494,9 @@ Transformers.js can't run directly in Zotero's main thread because:
 
 ### Data Storage
 
-Embeddings are stored in a **separate SQLite database** (`zotseek.sqlite`) attached to Zotero's connection:
+Vectors are stored in **Qdrant**, launched from a local executable chosen in Settings. SQLite (`zotseek.sqlite` in the Zotero data directory) keeps passage text, metadata and recovery records; it is no longer the vector search engine. Searches request candidates from Qdrant instead of loading every vector into memory.
 
-- **Location:** `<Zotero Data Directory>/zotseek.sqlite`
-- **Size:** ~15KB per paper (abstract mode), ~150KB per paper (full document mode)
-- **Benefits:** O(1) indexed lookups, in-memory caching, atomic updates, clean uninstall
-
-The SQLite backend uses the **ATTACH DATABASE** pattern (inspired by Better BibTeX):
-- **Separate file** - Keeps Zotero's main database clean and unbloated
-- **Smart caching** - Pre-normalized Float32Arrays cached in memory after first search
-- **Reliable queries** - Uses `columnQueryAsync()` and `valueQueryAsync()` for robust data retrieval
-- **Clean uninstall** - Database file automatically removed when plugin is uninstalled
-
-### Copying the database between machines
-
-ZotSeek stores its embeddings in `zotseek.sqlite` inside your Zotero data directory. The file is local and is not synced by Zotero's built-in sync.
-
-> **If your Zotero data folder is on a network drive or NAS:** downloadable embedding models are kept next to Zotero's profile instead, not in the data folder, because reading a few hundred megabytes of model weights over a network share can stall indexing. Models downloaded by earlier versions still work from the old location, but if you are on network storage it is worth removing and re-downloading them from **Settings → ZotSeek → Models** so they end up local.
-
-If you use Zotero on multiple machines and want to avoid re-indexing your library on each one, you can copy the file manually:
-
-1. Quit Zotero on both machines.
-2. Find your Zotero data directory (Preferences → Advanced → Files and Folders).
-3. Copy `zotseek.sqlite` from one machine to the other.
-4. Start Zotero on the destination machine.
-
-The plugin identifies items by Zotero's stable item keys (the same identifiers visible in the Zotero web API), so the database works correctly regardless of which machine indexed the items.
-
-Notes:
-- Both Zotero libraries must be in sync — items not yet present on the destination will appear as "unresolved embeddings" in Preferences → Database Health until sync completes.
-- The file can be large (hundreds of MB for libraries with full-document indexing). It is not designed to be cloud-synced continuously.
-- Group libraries are supported via stable group IDs assigned by Zotero's server.
-
----
+See [Qdrant and model settings](docs/QDRANT.md) for first-time setup, development paths, model management, batch/concurrent indexing, and the explicit SQLite overwrite importer. Existing SQLite vectors are not migrated automatically. Downloading the light XPI alone does not install the external Qdrant binary.
 
 ## Cosine Similarity
 
@@ -825,7 +797,7 @@ You can also access preferences via `about:config` (Help → Debug Output Loggin
 
 ## Performance
 
-Tested on MacBook Pro M3:
+Historical measurements on MacBook Pro M3 with the previous SQLite scan backend (these are not Qdrant benchmarks):
 
 | Operation | Time |
 |-----------|------|
@@ -843,7 +815,7 @@ Tested on MacBook Pro M3:
 The plugin includes several performance optimizations:
 
 1. **Tuned Chunk Size** - 2000 tokens (~3s/chunk) balances recall and speed while avoiding the O(n²) attention bottleneck
-2. **In-Memory Caching** - Embeddings cached after first search
+2. **Qdrant ANN Retrieval** - Candidate search stays in the vector service
 3. **Pre-normalized Vectors** - Float32Arrays normalized on load for fast dot product
 4. **Parallel Searches** - Semantic and keyword searches run simultaneously
 5. **Reliable SQLite Methods** - Uses `columnQueryAsync()` and `valueQueryAsync()`

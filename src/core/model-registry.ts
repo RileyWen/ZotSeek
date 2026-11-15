@@ -25,6 +25,9 @@ export interface ModelConfig {
   // server-runtime only
   baseUrl?: string;          // e.g. 'http://127.0.0.1:1234' (explicitly configured local or remote service)
   serverModelName?: string;  // the model id the server knows, e.g. 'text-embedding-nomic-embed-text-v1.5'
+  batchSize?: number;
+  concurrency?: number;
+  serviceId?: string;
   timeoutSeconds?: number;
   apiKey?: string;           // optional bearer token (vLLM)
 }
@@ -106,6 +109,7 @@ export function legacyModelIdToShortId(stored: string): string {
 export function getActiveModelId(): string {
   try {
     const v = Zotero.Prefs.get('zotseek.embeddingModel', true);
+    if (v === 'none') return 'none';
     if (typeof v === 'string' && getModel(v)) return v;
   } catch (e: any) {
     Zotero.debug('[ZotSeek] getActiveModelId error: ' + (e?.message || e));
@@ -153,7 +157,7 @@ export function requiresLocalFiles(model: ModelConfig): boolean {
 export function missingModelMessage(model: ModelConfig): string {
   return (
     `The "${model.label}" embedding model is selected but its files are not on this computer. ` +
-    `Open Settings, ZotSeek, Models and click "Download selected model" (about ${model.approxSizeMB} MB), ` +
+    `Open Settings, ZotSeek, Models and click "Download" beside this model (about ${model.approxSizeMB} MB), ` +
     `or select an installed model or configure an inference server.`
   );
 }
@@ -232,6 +236,9 @@ export interface ServerModelEntry {
   dimensions: number;
   queryPrefix: string;
   docPrefix: string;
+  batchSize?: number;
+  concurrency?: number;
+  serviceId?: string;
   timeoutSeconds?: number;
   apiKey?: string;
 }
@@ -271,7 +278,7 @@ function serverEntryToModelConfig(e: ServerModelEntry): ModelConfig {
     queryPrefix: e.queryPrefix, docPrefix: e.docPrefix,
     hfPath: '', onnxFile: '', files: [], bundled: false, approxSizeMB: 0, // onnx-only fields, unused
     multilingual: false,
-    baseUrl: e.baseUrl, serverModelName: e.serverModelName, apiKey: e.apiKey, timeoutSeconds: e.timeoutSeconds,
+    baseUrl: e.baseUrl, serverModelName: e.serverModelName, apiKey: e.apiKey, timeoutSeconds: e.timeoutSeconds, batchSize: e.batchSize, concurrency: e.concurrency, serviceId: e.serviceId,
   };
 }
 
