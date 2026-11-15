@@ -217,39 +217,58 @@
   <html:div id="zotseek-manageModels"></html:div>
 </groupbox>
 
-<!-- Local Inference Server (issue #42) -->
+<!-- Explicitly configured local or remote inference -->
 <groupbox>
-  <label><html:h2>Local inference server</html:h2></label>
-  <html:p style="color: var(--zotseek-text-secondary); font-size: 11px; margin: 0 0 6px 0;">
-    Use an embedding model served by LM Studio, Ollama, llama.cpp or vLLM running on this computer
-    (OpenAI-compatible API). Connections are restricted to this machine (localhost only).
+  <label><html:h2>Inference servers</html:h2></label>
+  <html:p style="font-size:11px;">
+    Remote embedding sends indexed text and queries to your server. Remote reranking sends
+    queries and candidate passages. Built-in models continue to run on this computer.
   </html:p>
-  <hbox align="center">
-    <label value="Server URL:" style="min-width: 120px;" />
-    <html:input type="text" id="zotseek-server-url" placeholder="http://127.0.0.1:1234" style="width: 220px;" />
-    <button id="zotseek-server-test" label="Test connection" />
-  </hbox>
-  <html:div id="zotseek-server-status" style="margin: 4px 0 0 120px; font-size: 11px; opacity: .8; min-height: 14px;"></html:div>
-  <hbox align="center" id="zotseek-server-model-row" style="margin-top: 6px; display: none;">
-    <label value="Model:" style="min-width: 120px;" />
-    <menulist id="zotseek-server-model-menu" native="true" style="min-width: 280px;">
-      <menupopup/>
-    </menulist>
-    <button id="zotseek-server-add" label="Add model" disabled="true" />
-  </hbox>
-  <html:div id="zotseek-server-advanced" style="margin: 6px 0 0 120px; display: none; font-size: 11px;">
-    <html:div style="display: grid; grid-template-columns: auto 1fr; gap: 6px 8px; align-items: center; max-width: 420px; font-size: 11px;">
-      <html:label for="zotseek-server-queryPrefix">Query prefix:</html:label>
-      <html:input type="text" id="zotseek-server-queryPrefix" />
-      <html:label for="zotseek-server-docPrefix">Document prefix:</html:label>
-      <html:input type="text" id="zotseek-server-docPrefix" />
-      <html:label for="zotseek-server-apiKey">API key (optional):</html:label>
-      <html:input type="password" id="zotseek-server-apiKey" />
-    </html:div>
-    <html:p style="color: var(--zotseek-text-secondary); font-size: 10px; margin: 4px 0 0 0;">
-      Filled automatically for known model families (Nomic, E5). Leave empty unless the model card says otherwise.
-    </html:p>
+  <html:h3>Embedding server</html:h3>
+  <html:div style="display:grid; grid-template-columns:120px minmax(180px,420px); gap:6px; align-items:center;">
+    <html:label for="zotseek-server-saved">Saved server:</html:label>
+    <html:select id="zotseek-server-saved"><html:option value="">New server model</html:option></html:select>
+    <html:label for="zotseek-server-url">API base URL:</html:label>
+    <html:input type="text" id="zotseek-server-url" placeholder="https://chat.pku.edu.cn" />
+    <html:label for="zotseek-server-apiKey">Bearer API key:</html:label>
+    <html:input type="password" id="zotseek-server-apiKey" autocomplete="off" />
+    <html:label for="zotseek-server-model">Model name:</html:label>
+    <html:input type="text" id="zotseek-server-model" list="zotseek-server-models" placeholder="Qwen3-Embedding-8B" />
+    <html:label for="zotseek-server-timeout">Timeout (seconds):</html:label>
+    <html:input type="number" min="5" max="300" value="300" id="zotseek-server-timeout" />
+    <html:label for="zotseek-server-queryPrefix">Query prefix:</html:label>
+    <html:input type="text" id="zotseek-server-queryPrefix" />
+    <html:label for="zotseek-server-docPrefix">Document prefix:</html:label>
+    <html:input type="text" id="zotseek-server-docPrefix" />
   </html:div>
+  <html:datalist id="zotseek-server-models" />
+  <hbox>
+    <button id="zotseek-server-test" label="List models" />
+    <button id="zotseek-server-probe" label="Test embedding" />
+    <button id="zotseek-server-add" label="Save embedding model" disabled="true" />
+  </hbox>
+  <html:div id="zotseek-server-status" style="font-size:11px; min-height:14px;" />
+  <html:p style="font-size:10px;">Model lists may include other model types. Test the model with its intended API. Prefixes are inferred for Nomic/E5; otherwise leave empty unless required by the model.</html:p>
+  <html:h3>Reranker server</html:h3>
+  <html:label><html:input type="checkbox" id="zotseek-reranker-enabled" /> Enable reranking for semantic and hybrid searches (including multiple queries)</html:label>
+  <html:div style="display:grid; grid-template-columns:120px minmax(180px,420px); gap:6px; align-items:center;">
+    <html:label for="zotseek-reranker-url">API base URL:</html:label>
+    <html:input type="text" id="zotseek-reranker-url" placeholder="https://chat.pku.edu.cn" />
+    <html:label for="zotseek-reranker-apiKey">Bearer API key:</html:label>
+    <html:input type="password" id="zotseek-reranker-apiKey" autocomplete="off" />
+    <html:label for="zotseek-reranker-model">Model name:</html:label>
+    <html:input type="text" id="zotseek-reranker-model" list="zotseek-reranker-models" placeholder="Qwen3-Reranker-8B" />
+    <html:label for="zotseek-reranker-timeout">Timeout (seconds):</html:label>
+    <html:input type="number" min="5" max="300" value="30" id="zotseek-reranker-timeout" />
+  </html:div>
+  <html:datalist id="zotseek-reranker-models" />
+  <hbox>
+    <button id="zotseek-reranker-list" label="List models" />
+    <button id="zotseek-reranker-test" label="Test reranker" />
+    <button id="zotseek-reranker-save" label="Save reranker settings" disabled="true" />
+  </hbox>
+  <html:div id="zotseek-reranker-status" style="font-size:11px; min-height:14px;" />
+  <html:p style="font-size:10px;">Reranking is off by default. When enabled, service failures fail the search instead of silently returning an unreranked list. Pure keyword searches do not use the reranker. API keys are saved in your local Zotero preferences.</html:p>
 </groupbox>
 
 </html:details>

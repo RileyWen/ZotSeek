@@ -905,6 +905,7 @@ class ZotSeekPlugin {
       'zotseek.mcpServer.enabled': false, // Opt-in local MCP/REST endpoints for AI agents
       'zotseek.embeddingModel': 'nomic-embed-text-v1.5',
       'zotseek.indexScope': 'user', // 'user' (My Library) or 'all' (all libraries)
+      'zotseek.reranker': '{}',
       'zotseek.serverModels': '[]', // JSON array of server-backed model entries (issue #42)
       'zotseek.autoCompact': true, // Reclaim space in zotseek.sqlite during Zotero's idle maintenance (Zotero 10+)
       'zotseek.indexNotes': false,      // Index child note text with the parent item (issue #50)

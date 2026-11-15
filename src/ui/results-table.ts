@@ -9,6 +9,7 @@ import { VirtualizedTableHelper } from 'zotero-plugin-toolkit';
 import { SearchResult } from '../core/search-engine';
 import { HybridSearchResult, HybridSearchEngine } from '../core/hybrid-search';
 import { getString } from '../utils/locale';
+import { resultOrderScore } from '../core/reranker';
 import { Logger } from '../utils/logger';
 
 declare const Zotero: any;
@@ -302,7 +303,11 @@ export class SearchResultsTable {
     let formattedSimilarity: string;
     if (isHybrid) {
       const hybridResult = result as HybridSearchResult;
-      if (hybridResult.semanticScore !== null) {
+      if (hybridResult.rankingScore !== undefined) {
+        formattedSimilarity = `Rank ${hybridResult.rankingScore.toPrecision(3)}`;
+      } else if (hybridResult.rerankScore !== undefined) {
+        formattedSimilarity = `R ${hybridResult.rerankScore.toFixed(3)}`;
+      } else if (hybridResult.semanticScore !== null) {
         // Show semantic similarity score (0-100%)
         const mainScore = `${Math.round(hybridResult.semanticScore * 100)}%`;
 
@@ -585,12 +590,14 @@ export class SearchResultsTable {
       switch (column) {
         case 'similarity':
           if (isHybridA) {
-            valA = (a as HybridSearchResult).semanticScore ?? (a as HybridSearchResult).rrfScore;
+            valA = (a as HybridSearchResult).rerankRank !== undefined || (a as HybridSearchResult).rankingScore !== undefined
+              ? resultOrderScore(a as HybridSearchResult) : (a as HybridSearchResult).semanticScore ?? (a as HybridSearchResult).rrfScore;
           } else {
             valA = (a as SearchResult).similarity;
           }
           if (isHybridB) {
-            valB = (b as HybridSearchResult).semanticScore ?? (b as HybridSearchResult).rrfScore;
+            valB = (b as HybridSearchResult).rerankRank !== undefined || (b as HybridSearchResult).rankingScore !== undefined
+              ? resultOrderScore(b as HybridSearchResult) : (b as HybridSearchResult).semanticScore ?? (b as HybridSearchResult).rrfScore;
           } else {
             valB = (b as SearchResult).similarity;
           }
@@ -904,6 +911,14 @@ export class SearchResultsTable {
     }
     if (score !== null && !Number.isNaN(score)) {
       meta.push(`🎯 ${Math.round(score * 100)}%`);
+    }
+
+    if (isHybrid) {
+      const h = result as HybridSearchResult;
+      if (h.rerankScore !== undefined) meta.push(`Reranker: ${h.rerankScore.toFixed(4)} (rank ${h.rerankRank})`);
+      if (h.rankingScore !== undefined) meta.push(`Rerank fusion: ${h.rankingScore.toPrecision(4)}`);
+      if (h.queryRerankScores) meta.push(`Query reranker scores: ${h.queryRerankScores.map(s => s === null ? '—' : s.toFixed(4)).join(' | ')}`);
+      if (h.rerankScore !== undefined || h.rankingScore !== undefined) meta.push(`Semantic similarity: ${h.semanticScore === null ? '—' : h.semanticScore.toFixed(4)}`);
     }
 
     const head = meta.length

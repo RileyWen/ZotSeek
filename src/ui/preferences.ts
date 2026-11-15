@@ -6,12 +6,13 @@
 import { getZotero } from '../utils/zotero-helper';
 import { getString } from '../utils/locale';
 import { autoIndexManager } from '../core/auto-index-manager';
-import { getAllModels, getActiveModelId, getModel, removeServerModel, sanitizeServerModelId, inferServerPrefixes, addServerModel } from '../core/model-registry';
+import { getAllModels, getActiveModelId, getModel, removeServerModel, serverModelIdentity, getServerModelEntries, inferServerPrefixes, addServerModel } from '../core/model-registry';
 import { isModelOnDisk, ensureModelDownloaded, removeModelFiles } from '../core/model-download';
 import { vectorStoreSQLite } from '../core/vector-store-sqlite';
 import { embeddingPipeline } from '../core/embedding-pipeline';
 import { ServerEmbeddingClient } from '../core/server-embedding-client';
-import { assertLoopbackUrl } from '../core/loopback-url';
+import { inferenceBaseUrl, inferenceTimeout, InferenceHttpClient } from '../core/inference-http';
+import { getRerankerConfig, saveRerankerConfig, ServerRerankerClient } from '../core/reranker';
 
 declare const Services: any;
 declare const Zotero: any;
@@ -180,167 +181,117 @@ async function renderManageModels(doc: any): Promise<void> {
   host.appendChild(note);
 }
 
-/**
- * Heuristic: does this model name look like a dedicated embedding model?
- * The OpenAI-compatible /v1/models route cannot distinguish chat from
- * embedding models, so this is a soft warning, not a gate.
- */
-function looksLikeEmbeddingModel(name: string): boolean {
-  return /embed|bge|e5|gte|minilm|nomic|mxbai|arctic|snowflake|jina/i.test(name);
-}
-
-/** Result of the last successful probe in the server section; gates Add model. */
-let serverProbe: { baseUrl: string; modelName: string; dims: number; apiKey: string | undefined } | null = null;
-let serverTestInProgress = false;
-/** Bumped whenever the URL or apiKey changes, or a new test/probe starts; stale async callbacks bail if their gen is out of date. */
-let serverProbeGeneration = 0;
-
-function serverSectionEls(doc: any) {
-  return {
-    url: doc.getElementById('zotseek-server-url') as HTMLInputElement | null,
-    test: doc.getElementById('zotseek-server-test') as any,
-    status: doc.getElementById('zotseek-server-status') as HTMLElement | null,
-    modelRow: doc.getElementById('zotseek-server-model-row') as HTMLElement | null,
-    modelMenu: doc.getElementById('zotseek-server-model-menu') as any,
-    add: doc.getElementById('zotseek-server-add') as any,
-    advanced: doc.getElementById('zotseek-server-advanced') as HTMLElement | null,
-    queryPrefix: doc.getElementById('zotseek-server-queryPrefix') as HTMLInputElement | null,
-    docPrefix: doc.getElementById('zotseek-server-docPrefix') as HTMLInputElement | null,
-    apiKey: doc.getElementById('zotseek-server-apiKey') as HTMLInputElement | null,
-  };
-}
-
-function setServerStatus(doc: any, text: string): void {
-  const el = serverSectionEls(doc).status;
-  if (el) el.textContent = text;
-}
-
-/**
- * Invalidate any completed or in-flight probe: bumps the generation counter (so stale
- * probeServerModel callbacks bail out before writing back), clears the cached probe result,
- * and disables Add. Called whenever the URL or apiKey field is edited, since either would
- * make a previously-verified probe describe a server/credential that's no longer current.
- */
-function invalidateServerProbe(doc: any): void {
-  serverProbeGeneration++;
-  serverProbe = null;
-  const els = serverSectionEls(doc);
-  if (els.add) els.add.disabled = true;
-}
-
-async function testServerConnection(doc: any): Promise<void> {
-  if (serverTestInProgress) return;
-  serverTestInProgress = true;
-  serverProbeGeneration++;
-  const els = serverSectionEls(doc);
-  serverProbe = null;
-  if (els.add) els.add.disabled = true;
-  try {
-    const raw = (els.url?.value || '').trim();
-    const base = assertLoopbackUrl(raw); // throws with a user-readable message
-    setServerStatus(doc, 'Connecting...');
-    const client = new ServerEmbeddingClient({ baseUrl: base.origin, serverModelName: '' });
-    const models = await client.listModels();
-    if (!docAlive(doc)) return;
-    if (models.length === 0) {
-      setServerStatus(doc, 'Connected, but the server lists no models. Load a model in the server first.');
-      return;
-    }
-    const popup = els.modelMenu?.querySelector('menupopup');
-    if (popup) {
-      popup.replaceChildren();
-      // Placeholder first: an unselected XUL menulist sizes itself to nothing (no label to
-      // measure), collapsing to a few px wide. Selecting this placeholder is a safe no-op:
-      // probeServerModel returns early when the selected value is falsy.
-      const placeholder = doc.createXULElement('menuitem');
-      placeholder.setAttribute('value', '');
-      placeholder.setAttribute('label', 'Choose a model...');
-      popup.appendChild(placeholder);
-      for (const name of models) {
-        const mi = doc.createXULElement('menuitem');
-        mi.setAttribute('value', name);
-        mi.setAttribute('label', name);
-        popup.appendChild(mi);
-      }
-      if (els.modelMenu) els.modelMenu.selectedIndex = 0;
-    }
-    if (els.modelRow) els.modelRow.style.display = 'flex';
-    if (els.advanced) els.advanced.style.display = 'block';
-    setServerStatus(doc, `Connected. ${models.length} model(s) available: pick one to test it.`);
-  } catch (e: any) {
-    if (docAlive(doc)) setServerStatus(doc, `Failed: ${e?.message || e}`);
-  } finally {
-    serverTestInProgress = false;
-  }
-}
-
-async function probeServerModel(doc: any): Promise<void> {
-  const gen = ++serverProbeGeneration;
-  const els = serverSectionEls(doc);
-  const name = els.modelMenu?.selectedItem?.getAttribute('value');
-  const raw = (els.url?.value || '').trim();
-  if (!name || !raw) return;
-  serverProbe = null;
-  if (els.add) els.add.disabled = true;
-  // Pre-fill inferred task prefixes (editable before Add)
-  const inferred = inferServerPrefixes(name);
-  if (els.queryPrefix) els.queryPrefix.value = inferred.queryPrefix;
-  if (els.docPrefix) els.docPrefix.value = inferred.docPrefix;
-  try {
-    const base = assertLoopbackUrl(raw);
-    const apiKey = els.apiKey?.value || undefined;
-    setServerStatus(doc, `Testing ${name}...`);
-    const client = new ServerEmbeddingClient({
-      baseUrl: base.origin, serverModelName: name,
-      apiKey,
-    });
-    const dims = await client.embed(['zotseek probe'], 0).then(v => v[0]?.length || 0);
-    if (gen !== serverProbeGeneration) return; // superseded by a newer probe or URL/key edit
-    if (!docAlive(doc)) return;
-    if (dims <= 0) { setServerStatus(doc, `Failed: ${name} returned no embedding.`); return; }
-    serverProbe = { baseUrl: base.origin, modelName: name, dims, apiKey };
-    if (els.add) els.add.disabled = false;
-    let statusMsg = `${name}: ${dims} dimensions. Review the prefixes below, then Add model.`;
-    if (!looksLikeEmbeddingModel(name)) {
-      statusMsg += ' Note: this looks like a chat model, not an embedding model; search quality will likely be poor.';
-    }
-    setServerStatus(doc, statusMsg);
-  } catch (e: any) {
-    if (gen !== serverProbeGeneration) return; // superseded; don't overwrite newer status
-    if (docAlive(doc)) setServerStatus(doc, `Failed: ${e?.message || e}`);
-  }
-}
-
-async function addProbedServerModel(doc: any): Promise<void> {
-  const els = serverSectionEls(doc);
-  if (!serverProbe) return;
-  addServerModel({
-    id: sanitizeServerModelId(serverProbe.modelName),
-    label: `${serverProbe.modelName} (server)`,
-    baseUrl: serverProbe.baseUrl,
-    serverModelName: serverProbe.modelName,
-    dimensions: serverProbe.dims,
-    queryPrefix: els.queryPrefix?.value ?? '',
-    docPrefix: els.docPrefix?.value ?? '',
-    apiKey: serverProbe.apiKey,
-  });
-  setServerStatus(doc, 'Added. Select it in the Embedding Model menu above to start using it.');
-  if (docAlive(doc)) {
-    await populateModelMenu(doc);
-    await renderManageModels(doc);
-  }
-}
-
+/** Configuration fields are available before any authenticated request. */
 function initServerSection(doc: any): void {
-  const els = serverSectionEls(doc);
-  els.test?.addEventListener('command', () => { void testServerConnection(doc); });
-  els.modelMenu?.addEventListener('command', () => { void probeServerModel(doc); });
-  els.add?.addEventListener('command', () => { void addProbedServerModel(doc); });
-  // Editing the URL or API key invalidates any completed/in-flight probe: the persisted
-  // baseUrl/apiKey must match what was actually verified, not whatever is in the field at
-  // Add time. Prefix fields intentionally stay editable post-probe.
-  els.url?.addEventListener('input', () => { invalidateServerProbe(doc); });
-  els.apiKey?.addEventListener('input', () => { invalidateServerProbe(doc); });
+  const field = (id: string): any => doc.getElementById(`zotseek-${id}`);
+  const value = (id: string): string => field(id)?.value?.trim() || '';
+  const status = (kind: string, text: string) => { if (docAlive(doc)) field(`${kind}-status`).textContent = text; };
+  const config = (kind: string) => ({ baseUrl: inferenceBaseUrl(value(`${kind}-url`)),
+    serverModelName: value(`${kind}-model`), apiKey: value(`${kind}-apiKey`) || undefined,
+    timeoutSeconds: inferenceTimeout(Number(value(`${kind}-timeout`)), kind === 'server' ? 300 : 30) });
+  let generation = 0;
+  let rerankGeneration = 0;
+  let verifiedEmbedding: ReturnType<typeof config> & { dims: number } | null = null;
+  let verifiedReranker: ReturnType<typeof config> | null = null;
+  const invalidateEmbedding = () => { generation++; verifiedEmbedding = null; field('server-add').disabled = true; };
+  const invalidateReranker = () => { rerankGeneration++; verifiedReranker = null; field('reranker-save').disabled = field('reranker-enabled').checked; };
+
+  const populateSaved = () => {
+    const menu = field('server-saved');
+    menu.replaceChildren();
+    const empty = doc.createElementNS('http://www.w3.org/1999/xhtml', 'option'); empty.value = ''; empty.textContent = 'New server model'; menu.appendChild(empty);
+    for (const e of getServerModelEntries()) {
+      const option = doc.createElementNS('http://www.w3.org/1999/xhtml', 'option'); option.value = e.id; option.textContent = `${e.serverModelName} (${e.baseUrl})`; menu.appendChild(option);
+    }
+  };
+  populateSaved();
+  field('server-saved').addEventListener('change', () => {
+    invalidateEmbedding();
+    const entry = getServerModelEntries().find(e => e.id === value('server-saved'));
+    for (const [suffix, v] of Object.entries({ url: entry?.baseUrl || '', model: entry?.serverModelName || '',
+      apiKey: entry?.apiKey || '', timeout: entry?.timeoutSeconds || 300,
+      queryPrefix: entry?.queryPrefix || '', docPrefix: entry?.docPrefix || '' })) field(`server-${suffix}`).value = v;
+  });
+  for (const kind of ['server', 'reranker']) {
+    for (const suffix of ['url', 'apiKey', 'model', 'timeout']) {
+      field(`${kind}-${suffix}`).addEventListener('input', kind === 'server' ? invalidateEmbedding : invalidateReranker);
+    }
+    field(kind === 'server' ? 'server-test' : 'reranker-list').addEventListener('command', async () => {
+      const gen = kind === 'server' ? generation : rerankGeneration;
+      status(kind, 'Listing models... You can also enter the model name manually.');
+      try {
+        const models = await new InferenceHttpClient(config(kind)).listModels();
+        if (!docAlive(doc) || gen !== (kind === 'server' ? generation : rerankGeneration)) return;
+        const list = field(`${kind}-models`); list.replaceChildren();
+        for (const name of models) { const option = doc.createElementNS('http://www.w3.org/1999/xhtml', 'option'); option.value = name; list.appendChild(option); }
+        status(kind, `${models.length} model(s) listed. Enter or choose a model, then test it.`);
+      } catch (e: any) { if (gen === (kind === 'server' ? generation : rerankGeneration)) status(kind, `${e.message} You can enter the model name manually.`); }
+    });
+  }
+  field('server-model').addEventListener('change', () => {
+    const inferred = inferServerPrefixes(value('server-model'));
+    field('server-queryPrefix').value = inferred.queryPrefix; field('server-docPrefix').value = inferred.docPrefix;
+  });
+  field('server-probe').addEventListener('command', async () => {
+    invalidateEmbedding(); const gen = generation;
+    try {
+      const cfg = config('server');
+      if (!cfg.serverModelName) throw new Error('Enter an embedding model name');
+      status('server', 'Testing embedding...');
+      const dims = await new ServerEmbeddingClient(cfg).probe();
+      if (!docAlive(doc) || gen !== generation) return;
+      verifiedEmbedding = { ...cfg, dims }; field('server-add').disabled = false;
+      status('server', `${dims} dimensions. Review prefixes, then save. Select the model above to use it.`);
+    } catch (e: any) { if (gen === generation) status('server', e.message); }
+  });
+  field('server-add').addEventListener('command', async () => {
+    if (!verifiedEmbedding) return;
+    try {
+      const cfg = verifiedEmbedding;
+      const id = serverModelIdentity(cfg.serverModelName, cfg.baseUrl);
+      const existing = getServerModelEntries().find(e => e.id === id);
+      if (existing && (existing.dimensions !== cfg.dims || existing.queryPrefix !== field('server-queryPrefix').value
+        || existing.docPrefix !== field('server-docPrefix').value)) {
+        throw new Error('Dimensions or prefixes changed. Switch models, remove the old server model, then re-add and re-index it.');
+      }
+      addServerModel({ ...cfg, id, label: `${cfg.serverModelName} (server)`, dimensions: cfg.dims,
+        queryPrefix: field('server-queryPrefix').value, docPrefix: field('server-docPrefix').value });
+      // A changed token or timeout must also reach an already initialized pipeline.
+      if (getActiveModelId() === id) embeddingPipeline.reset();
+      populateSaved(); field('server-saved').value = id;
+      await populateModelMenu(doc); await renderManageModels(doc);
+      status('server', 'Saved. Select this model in the Embedding Model menu above to use it.');
+    } catch (e: any) { status('server', e.message); }
+  });
+  const saved = getRerankerConfig();
+  for (const [suffix, v] of Object.entries({ url: saved.baseUrl, apiKey: saved.apiKey || '', model: saved.serverModelName, timeout: saved.timeoutSeconds })) field(`reranker-${suffix}`).value = v;
+  field('reranker-enabled').checked = saved.enabled;
+  field('reranker-enabled').addEventListener('change', () => {
+    field('reranker-save').disabled = field('reranker-enabled').checked && !verifiedReranker;
+  });
+  // Disabling must remain possible when the service is unavailable.
+  if (!saved.enabled) field('reranker-save').disabled = false;
+  field('reranker-test').addEventListener('command', async () => {
+    invalidateReranker(); const gen = rerankGeneration;
+    try {
+      const cfg = config('reranker');
+      if (!cfg.serverModelName) throw new Error('Enter a reranker model name');
+      status('reranker', 'Testing reranker...');
+      await new ServerRerankerClient(cfg).rerank('machine learning', ['Machine learning is a subset of AI.', 'Bread is baked in an oven.']);
+      if (!docAlive(doc) || gen !== rerankGeneration) return;
+      verifiedReranker = cfg; field('reranker-save').disabled = false;
+      status('reranker', 'Test succeeded. Save settings to apply.');
+    } catch (e: any) { if (gen === rerankGeneration) status('reranker', e.message); }
+  });
+  field('reranker-save').addEventListener('command', () => {
+    try {
+      const enabled = field('reranker-enabled').checked;
+      if (enabled && !verifiedReranker) throw new Error('Test the reranker before enabling it');
+      // When disabling, keep the last saved connection, even if edited fields are invalid.
+      saveRerankerConfig({ ...(verifiedReranker || getRerankerConfig()), enabled });
+      status('reranker', enabled ? 'Saved. Reranking enabled.' : 'Saved. Reranking disabled.');
+    } catch (e: any) { status('reranker', e.message); }
+  });
 }
 
 /** Groups open by default; all others start collapsed. */

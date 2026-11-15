@@ -66,6 +66,7 @@ export class EmbeddingPipeline {
    * Initialize the embedding pipeline
    */
   async init(): Promise<void> {
+    if (this.ready && !this.isReady()) this.reset();
     if (this.ready) return;
     if (this.initPromise) return this.initPromise;
     this.model = getActiveModel();
@@ -242,11 +243,11 @@ export class EmbeddingPipeline {
    * model_id would corrupt the vector space, so we refuse.
    */
   private async initServerClient(): Promise<void> {
-    const { baseUrl, serverModelName, apiKey } = this.model;
+    const { baseUrl, serverModelName, apiKey, timeoutSeconds } = this.model;
     if (!baseUrl || !serverModelName) {
       throw new Error(`Server model '${this.model.id}' is missing its server configuration`);
     }
-    const client = new ServerEmbeddingClient({ baseUrl, serverModelName, apiKey });
+    const client = new ServerEmbeddingClient({ baseUrl, serverModelName, apiKey, timeoutSeconds });
     const dims = await client.probe();
     if (dims !== this.model.dimensions) {
       throw new Error(
@@ -300,7 +301,7 @@ export class EmbeddingPipeline {
    * broken state.
    */
   async embed(text: string, kind: 'query' | 'doc' = 'doc'): Promise<EmbeddingResult> {
-    if (!this.ready) {
+    if (!this.isReady()) {
       await this.init();
     }
     if (this.model.runtime === 'server') {
@@ -381,7 +382,7 @@ export class EmbeddingPipeline {
    * chunks instead of one. Prefixes are applied here; pass raw chunk text.
    */
   async embedDocuments(texts: string[]): Promise<number[][]> {
-    if (!this.ready) await this.init();
+    if (!this.isReady()) await this.init();
     if (this.model.runtime !== 'server' || !this.serverClient) {
       throw new Error('embedDocuments is only available with a server-backed model');
     }
@@ -393,7 +394,16 @@ export class EmbeddingPipeline {
    * Check if pipeline is ready
    */
   isReady(): boolean {
-    return this.ready;
+    if (!this.ready) return false;
+    const active = getActiveModel();
+    if (active.id !== this.model.id) return false;
+    if (active.runtime !== 'server') return true;
+    // Settings and the standalone dialog have separate module instances.
+    // Compare persisted connection settings so key rotation reaches both.
+    return active.baseUrl === this.model.baseUrl && active.apiKey === this.model.apiKey
+      && active.serverModelName === this.model.serverModelName
+      && active.timeoutSeconds === this.model.timeoutSeconds
+      && active.dimensions === this.model.dimensions;
   }
 
   /**

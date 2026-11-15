@@ -12,6 +12,7 @@
  * - Zotero metadata: tags, collections, item types
  */
 
+import { getRerankerConfig, rerankResults } from './reranker';
 import { Logger } from '../utils/logger';
 import { SearchEngine, SearchResult } from './search-engine';
 import { TextSourceType } from './vector-store-sqlite';
@@ -42,6 +43,11 @@ export interface HybridSearchResult {
   keywordScore: number | null;     // Normalized keyword relevance
 
   // Combined score
+  rerankScore?: number;
+  rerankRank?: number;
+  rankingScore?: number;          // Multi-query rank fusion, independent of retrieval scores
+  queryRerankScores?: (number | null)[];
+  queryRerankRanks?: (number | null)[];
   rrfScore: number;                // RRF combined score
 
   // Rank information (for debugging/display)
@@ -238,6 +244,18 @@ export class HybridSearchEngine {
    * Perform hybrid search combining semantic and keyword results
    */
   async search(query: string, options: HybridSearchOptions = {}): Promise<HybridSearchResult[]> {
+    const config = getRerankerConfig();
+    const enabled = config.enabled && options.mode !== 'keyword';
+    const finalTopK = options.finalTopK ?? DEFAULT_OPTIONS.finalTopK;
+    const candidates = enabled ? Math.max(50, finalTopK) : finalTopK;
+    const retrievalOptions = enabled ? { ...options, finalTopK: candidates,
+      semanticTopK: Math.max(options.semanticTopK ?? 50, candidates),
+      keywordTopK: Math.max(options.keywordTopK ?? 50, candidates) } : options;
+    const results = await this.retrieve(query, retrievalOptions);
+    return (await rerankResults(query, results, { ...config, enabled })).slice(0, finalTopK);
+  }
+
+  private async retrieve(query: string, options: HybridSearchOptions): Promise<HybridSearchResult[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
 
     this.logger.info(`Hybrid search: "${query.substring(0, 50)}${query.length > 50 ? '...' : ''}"`);

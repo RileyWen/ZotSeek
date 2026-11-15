@@ -54,3 +54,6 @@ pref("extensions.zotero.zotseek.mcpServer.enabled", false);
 // Active embedding model (short id from the model registry).
 // Change requires re-indexing the library with the new model.
 pref("extensions.zotero.zotseek.embeddingModel", "nomic-embed-text-v1.5");
+
+// Reranker is explicitly configured and off by default.
+pref("extensions.zotero.zotseek.reranker", "{}");

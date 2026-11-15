@@ -50,6 +50,9 @@ export interface ToolResultItem {
   authors?: string[] | string;
   year?: number;
   score: number;
+  scoreType?: 'reranker' | 'rrf' | 'semantic' | 'keyword';
+  rerankScore?: number;
+  rerankRank?: number;
   /** Cosine similarity 0-1, or null when the semantic leg did not find the item. Hybrid results only. */
   semanticScore?: number | null;
   /** Normalised keyword relevance, or null when the keyword leg did not find the item. Hybrid results only. */
@@ -206,7 +209,7 @@ async function buildLinks(
   return links;
 }
 
-async function mapHybridResult(r: HybridSearchResult): Promise<ToolResultItem> {
+async function mapHybridResult(r: HybridSearchResult, mode: SearchMode): Promise<ToolResultItem> {
   const libraryKey = libraryKeyForItemId(r.itemId);
   return {
     itemKey: r.itemKey,
@@ -214,7 +217,10 @@ async function mapHybridResult(r: HybridSearchResult): Promise<ToolResultItem> {
     title: r.title,
     authors: r.creators || undefined,
     year: r.year || undefined,
-    score: round3(r.rrfScore),
+    score: r.rerankScore !== undefined ? r.rerankScore : round3(r.rrfScore),
+    scoreType: r.rerankScore !== undefined ? 'reranker' :
+      mode === 'semantic' ? 'semantic' : mode === 'keyword' ? 'keyword' : 'rrf',
+    ...(r.rerankScore !== undefined ? { rerankScore: r.rerankScore, rerankRank: r.rerankRank } : {}),
     ...componentScores(r),
     source: r.source,
     matchedChunk: chunkOf(r),
@@ -291,7 +297,7 @@ export async function runSearchTool(args: SearchToolArgs): Promise<{ results: To
     mode === 'hybrid' && prefAutoAdjustWeights()
       ? await hybridEngine.smartSearch(query, options)
       : await hybridEngine.search(query, options);
-  return { results: await Promise.all(results.map(mapHybridResult)) };
+  return { results: await Promise.all(results.map(r => mapHybridResult(r, mode))) };
 }
 
 export async function runFindSimilarTool(args: FindSimilarToolArgs): Promise<{ results: ToolResultItem[] }> {

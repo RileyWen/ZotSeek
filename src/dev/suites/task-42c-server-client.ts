@@ -16,16 +16,16 @@ selfTest.register('task-42c-server-client', async () => {
         assertTrue(!String(e?.message).includes('AbortController'), 'reached network, not an environment error');
       }
     }),
-    await scenario('non-loopback baseUrl is rejected before any network I/O', async () => {
+    await scenario('embedded credentials are rejected before any network I/O', async () => {
       const client = new ServerEmbeddingClient({
-        baseUrl: 'http://example.com:1234', serverModelName: 'whatever',
+        baseUrl: 'http://user:pass@example.com:1234', serverModelName: 'whatever',
       });
       try {
         await client.embed(['test'], 0);
         assertTrue(false, 'should have thrown');
       } catch (e: any) {
-        assertEq(e?.code, 'LOOPBACK_REJECTED');
-        assertTrue(String(e?.message).includes('example.com'), 'names the offending host');
+        assertTrue(String(e?.message).includes('without embedded credentials'), 'invalid URL rejected');
+        assertTrue(!String(e?.message).includes('user:pass'), 'does not echo credentials');
       }
     }),
   ];

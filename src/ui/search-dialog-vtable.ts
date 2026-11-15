@@ -17,6 +17,8 @@ import {
   populateCollectionMenu as sharedPopulateCollectionMenu,
   exportItemsToNewCollection,
 } from './collection-export';
+import { inferenceConfigRevision, resultOrderScore, combineRerankRanks } from '../core/reranker';
+import { getActiveModelId } from '../core/model-registry';
 import { clearSearchHistory, loadSearchHistory, recordSearchQuery } from '../core/search-history';
 
 declare const Zotero: any;
@@ -626,6 +628,10 @@ export class ZotSeekDialogVTable {
       // Don't steal focus - let user continue typing in whichever field they're in
 
     } catch (error) {
+      this.lastQuery = '';
+      this.rawResults = [];
+      this.displayedResults = [];
+      await this.resultsTable?.clear();
       const message = error instanceof Error ? error.message : String(error);
       this.setStatus(getString('search-failed', { error: message }));
       this.logger.error('Search failed:', error);
@@ -681,14 +687,14 @@ export class ZotSeekDialogVTable {
     const searchPromises = queries.map(query => {
       if (this.searchMode === 'hybrid' && this.autoAdjustWeights) {
         return this.hybridSearch.smartSearch(query, {
-          finalTopK: 100,  // Get more results for combining
+          finalTopK: Math.max(100, this.userTopK),  // Get more results for combining
           minSimilarity: 0.15,  // Lower threshold, combination will filter
           mode: this.searchMode,
           returnAllChunks,
         });
       } else {
         return this.hybridSearch.search(query, {
-          finalTopK: 100,
+          finalTopK: Math.max(100, this.userTopK),
           minSimilarity: 0.15,
           mode: this.searchMode,
           returnAllChunks,
@@ -759,8 +765,8 @@ export class ZotSeekDialogVTable {
         bestByItem.set(result.itemId, result);
       } else {
         // Keep the one with higher score (use rrfScore for hybrid, semanticScore for semantic)
-        const existingScore = existing.rrfScore ?? existing.semanticScore ?? 0;
-        const newScore = result.rrfScore ?? result.semanticScore ?? 0;
+        const existingScore = resultOrderScore(existing);
+        const newScore = resultOrderScore(result);
         if (newScore > existingScore) {
           bestByItem.set(result.itemId, result);
         }
@@ -898,12 +904,10 @@ export class ZotSeekDialogVTable {
    * Build a cache key from all active queries
    */
   private buildQueryCacheKey(): string {
-    const queries = this.getActiveQueries();
-    if (queries.length === 1) {
-      return queries[0];
-    }
-    // Include operator in key so changing AND/OR triggers re-search
-    return `${queries.join('|')}:${this.combineOperator}`;
+    return JSON.stringify({ queries: this.getActiveQueries(), operator: this.combineOperator,
+      formula: this.andFormula, mode: this.searchMode, topK: this.userTopK,
+      threshold: this.userMinSimilarity, granularity: this.granularity,
+      model: getActiveModelId(), inferenceRevision: inferenceConfigRevision() });
   }
 
   /**
@@ -1071,9 +1075,17 @@ export class ZotSeekDialogVTable {
           });
         }
         const entry = itemScores.get(result.itemId)!;
-        entry.results[queryIndex] = result;
-        // Use semanticScore for combination (more meaningful than RRF for cross-query)
-        entry.scores[queryIndex] = result.semanticScore ?? result.rrfScore ?? 0;
+        const previous = entry.results[queryIndex];
+        const score = result.semanticScore ?? result.rrfScore ?? 0;
+        if (result.rerankRank !== undefined && previous) {
+          // One document can have several matching passages. Keep its best reranked
+          // passage, but evaluate eligibility using its best retrieval score.
+          if (resultOrderScore(result) > resultOrderScore(previous)) entry.results[queryIndex] = result;
+          entry.scores[queryIndex] = Math.max(entry.scores[queryIndex] ?? 0, score);
+        } else {
+          entry.results[queryIndex] = result;
+          entry.scores[queryIndex] = score;
+        }
       }
     });
 
@@ -1111,19 +1123,29 @@ export class ZotSeekDialogVTable {
 
       // Use the result from the query with the best score
       const bestIndex = scores.findIndex(s => s === Math.max(...validScores));
-      const bestResult = results[bestIndex] ?? results.find(r => r !== null)!;
-
-      // Create combined result with updated scores and per-query scores for tooltip
+      const ranked = results.filter((r): r is HybridSearchResult => r?.rerankRank !== undefined);
+      const bestResult = ranked.length
+        ? ranked.reduce((best, r) => resultOrderScore(r) > resultOrderScore(best) ? r : best)
+        : results[bestIndex] ?? results.find(r => r !== null)!;
+      const rankingScore = ranked.length ? combineRerankRanks(
+        ranked.map(r => r.rerankRank!), this.combineOperator, this.andFormula) : undefined;
+      // Eligibility above uses retrieval scores, never reranker scores.
       combinedResults.push({
         ...bestResult,
         semanticScore: combinedScore,
         rrfScore: combinedScore,
-        queryScores: scores.map(s => s ?? 0),  // Store per-query scores for tooltip
+        queryScores: scores.map(s => s ?? 0),
+        rankingScore,
+        rerankScore: undefined,
+        rerankRank: undefined,
+        queryRerankScores: ranked.length ? results.map(r => r?.rerankScore ?? null) : undefined,
+        queryRerankRanks: ranked.length ? results.map(r => r?.rerankRank ?? null) : undefined,
       });
     }
 
     // Sort by combined score descending
-    combinedResults.sort((a, b) => (b.semanticScore ?? 0) - (a.semanticScore ?? 0));
+    combinedResults.sort((a, b) => a.rankingScore !== undefined && b.rankingScore !== undefined
+      ? b.rankingScore - a.rankingScore : (b.semanticScore ?? 0) - (a.semanticScore ?? 0));
 
     return combinedResults.slice(0, this.userTopK);
   }
@@ -1451,7 +1473,7 @@ export class ZotSeekDialogVTable {
    */
   private suggestedNameForQuery(): string {
     const date = new Date().toISOString().slice(0, 10);
-    const rawQuery = (this.lastQuery || '').trim();
+    const rawQuery = this.getActiveQueries().join(` ${this.combineOperator.toUpperCase()} `);
     const MAX = 60;
     const truncQuery = rawQuery.length > MAX ? rawQuery.slice(0, MAX - 1) + '…' : rawQuery;
     if (truncQuery.length === 0) {

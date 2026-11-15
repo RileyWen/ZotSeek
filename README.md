@@ -1,6 +1,6 @@
 # ZotSeek | AI-Powered Semantic Search & MCP Server for Zotero
 
-Find similar papers by **meaning**, not just keywords. 100% local, no data leaves your machine. Now with a built-in **MCP server** for AI agents.
+Find similar papers by **meaning**, not just keywords. Local inference by default, with optional remote embedding and reranking. Now with a built-in **MCP server** for AI agents.
 
 > **Status:** ✅ Stable release · Zotero 8, 9, 10 & 11 · Transformers.js running locally
 >
@@ -14,7 +14,7 @@ Find similar papers by **meaning**, not just keywords. 100% local, no data leave
 
 ## Features
 
-- 🔒 **100% Local** - No data sent to cloud, works completely offline
+- 🔒 **Local by Default** - Built-in models work offline; remote inference is optional
 - 🧠 **True Semantic Search** - Find papers by meaning, not just keywords
 - 🤖 **AI Agent Access (MCP)** - Let Claude Code and other MCP clients search your library, fully local and opt-in ([docs](docs/MCP.md))
 - 🔍 **Find Similar Documents** - Right-click any paper → discover related research
@@ -31,7 +31,7 @@ Find similar papers by **meaning**, not just keywords. 100% local, no data leave
 - ✅ **Multi-Select in Results** - Select multiple search results, right-click to add to collections
 - 📁 **Save Results as Collection** - One click saves the full result set into a new Zotero collection so you can revisit the list later without re-running the search
 - 🧩 **Selectable Embedding Models** - Choose from 4 curated local models, including multilingual options; non-bundled models download once from Hugging Face to your machine
-- 🖥️ **Local Inference Server (optional)** - Serve the embedding model from LM Studio, Ollama, llama.cpp or vLLM on the same machine for native GPU speed: OpenAI-compatible API, localhost only
+- 🖥️ **Inference Servers (optional)** - Configure local or remote embedding and reranker services with separate models and Bearer API keys
 - 🔄 **Auto-Index** - Automatically index new papers when you add them to your library
 - 👥 **Group Libraries (opt-in)** - Extend indexing and search to your Zotero group libraries with the Index scope setting
 - 🗑️ **Auto-Cleanup** - Embeddings automatically removed when items are deleted or trashed
@@ -53,19 +53,19 @@ ZotSeek is designed with privacy as a core principle:
 | Aspect | Guarantee |
 |--------|-----------|
 | **AI Model** | Default model bundled (~130MB); optional models download once from Hugging Face on demand — no API keys, no subscription |
-| **Processing** | All AI inference runs locally on your CPU/GPU |
+| **Processing** | Built-in inference runs locally; optional configured servers can be remote |
 | **Your Papers** | Only indexes items from your local Zotero library |
-| **Network** | Zero network requests for search or indexing, unless you opt into a local inference server (see below) |
+| **Network** | Zero network requests for search or indexing, unless you opt into an inference server or reranker (see below) |
 | **Storage** | Embeddings saved locally in `zotseek.sqlite` in your Zotero data folder |
 | **Offline** | Works completely offline after installation (or after the optional inference server has started) |
 
 **What this means:**
-- Your research never leaves your machine
-- No cloud services, no API keys, no subscriptions
+- With built-in inference and reranking disabled, your research stays on your machine
+- Built-in inference needs no cloud service, API key or subscription
 - No telemetry or usage tracking
 - Uninstalling the plugin removes all ZotSeek data
 
-**Optional local inference server:** the default is the fully in-process engine described above, which makes no network requests at all. If you choose to add a local inference server (LM Studio, Ollama, llama.cpp or vLLM), the guarantee shifts from "no network code exists" to "network code provably cannot leave the machine": every request is validated at request time against an allow-list of `127.0.0.1`, `localhost` and `[::1]`, there is no preference to override this, redirects to a non-loopback address are refused rather than followed, and cloud or remote endpoints are unsupported by design. This is opt-in and off by default.
+**Optional inference servers:** local and remote HTTP/HTTPS services are supported only when explicitly configured. Remote embedding receives the text being indexed and search queries; remote reranking receives search queries, candidate titles and matched passages. API keys are stored in plain text in local Zotero preferences, are sent as Bearer tokens, and are not logged. Redirects are refused. The default built-in engine makes no inference network requests.
 
 ---
 
@@ -407,46 +407,22 @@ Go to **Zotero → Settings → ZotSeek → Embedding Model** to pick the model 
 
 ---
 
-## Using a Local Inference Server
+## Using Inference Servers
 
-If you have a GPU, running the embedding model in a dedicated inference server (LM Studio, Ollama, llama.cpp or vLLM) is faster than the built-in WASM engine, which runs on CPU inside Zotero. This is entirely optional: the default remains the fully in-process engine, and ZotSeek never talks to anything off this machine.
+Open **Settings → ZotSeek → Models → Inference servers**. Embedding and reranking have separate configurations; they can use different servers and API keys. Root URLs (`https://chat.pku.edu.cn`), API URLs ending in `/v1`, and proxy prefixes (`https://host/proxy/v1`) are supported.
 
-**Setup with LM Studio:**
-1. In LM Studio, load an embedding model (e.g. an embedding-capable GGUF) and start the local server. Note the port shown (typically `1234`).
-2. In Zotero, go to **Settings → ZotSeek → Local inference server** and enter the server URL, e.g. `http://127.0.0.1:1234`.
-3. Click **Test connection**. ZotSeek lists the models the server currently has loaded.
-4. Pick a model from the dropdown. ZotSeek sends a test embedding request and reports the dimensions it returns.
-5. Click **Add model**. The model now appears in the main **Embedding Model** picker alongside the bundled and Hugging Face models.
-6. Select it in the model picker to make it the active model.
+**Embedding:** enter the API base URL, optional Bearer API key and model name (for example `Qwen3-Embedding-8B`). **List models** is optional: you can type a model name even if discovery is unavailable. Click **Test embedding**, review the prefixes, then **Save embedding model**. Select the saved model in the main **Embedding Model** picker and index your library for that model. The server must support `POST /v1/embeddings` with a string or array in `input`. Dimensions are discovered automatically; the default timeout is 300 seconds. Local LM Studio, Ollama, llama.cpp and vLLM servers remain supported.
 
-**Setup with Ollama:**
-1. Pull an embedding model, e.g. `ollama pull nomic-embed-text`. Ollama serves its OpenAI-compatible API on port `11434` by default.
-2. In **Settings → ZotSeek → Local inference server**, enter `http://127.0.0.1:11434`.
-3. Follow the same Test connection → pick model → Add model steps as above.
+Use **Saved server** to update credentials or timeouts. Existing model IDs and indexes are retained. Different services with the same model name have separate IDs. Changing vector dimensions or prefixes requires removing the old model and re-indexing; changing a key or timeout does not.
 
-The same flow works with llama.cpp's server (`llama-server`) and vLLM, since both also expose an OpenAI-compatible `/v1/embeddings` endpoint on localhost.
+**Reranker:** enter its URL, key and model name (for example `Qwen3-Reranker-8B`), check **Enable reranking**, click **Test reranker**, then **Save reranker settings**. It is off by default. The API is `POST /v1/rerank` with `model`, `query`, `documents`, and `top_n`; the response must contain a `results` array with every candidate's `index` and finite `relevance_score`. Default timeout: 30 seconds; both timeouts are configurable from 5 to 300 seconds. You can disable and save even when the service is unavailable.
 
-**Re-indexing note:** a server-hosted model is a separate index from the built-in models, even for the same model name: indexing runs once per model, and previous indexes are kept. Switching between a server model and a built-in model does not require re-indexing again later, since both are retained side by side.
+Reranking applies to semantic and hybrid searches in the dialog, REST and MCP; keyword-only and similar-paper searches retain their original behavior. Single queries rerank at least 50 candidates before taking the requested count. Multi-query searches rerank at least 100 candidates per query, retain the existing AND/OR eligibility and similarity thresholds, then combine reciprocal ranks (`1/(60+rank)`). AND uses the selected min, product (geometric mean), or average formula; OR uses the maximum. Failures report an error rather than silently returning the original ranking. Exact passage locations are preserved. The table shows `R` for raw reranker scores and `Rank` for multi-query rank fusion; hover a passage for component scores.
 
-**API key note:** if your server requires an API key, ZotSeek stores it in plain text in the Zotero profile preferences, sends it only to the loopback server you configured, and never logs it.
+REST/MCP search results add `scoreType` (`reranker`, `rrf`, `semantic`, or `keyword`) and optional `rerankScore`/`rerankRank`. `score` follows the actual ranking; original component scores remain available. Reranker scores are not probabilities or cosine similarity percentages.
 
-**Choosing a model and task prefixes:**
+**Development dependencies:** run `npm ci` in the repository. Packages live in `node_modules/`, npm cache in `.cache/npm/`; neither is committed. `.env.local` is also ignored. Development checks can read `PKU_GATEWAY_API_KEY` from that file, but the key is never bundled into the XPI. Configure runtime credentials in Zotero settings.
 
-Pick a dedicated embedding model. The server's model list includes every model it has loaded, including chat models, and ZotSeek cannot tell the two apart from the API alone, so it warns you when a selected model's name does not look like an embedding model. Running a chat model as your embedding model produces poor search results.
-
-Some embedding models were trained to expect a short prefix before the text, different for queries versus documents (a "task prefix"). Using the correct prefix helps the model separate what you are searching for from what you indexed.
-
-| Model family | Query prefix | Document prefix |
-|--------------|--------------|------------------|
-| Nomic | `search_query: ` | `search_document: ` |
-| E5 | `query: ` | `passage: ` |
-| Most others (BGE, MiniLM, GTE) | none | none |
-
-ZotSeek pre-fills these prefixes automatically when it recognizes the model family from its name. If you are using a model that is not listed here, check the model card on Hugging Face for a prefix requirement, and leave the fields empty if the card does not mention one.
-
-Using the wrong prefixes does not produce an error. Search will simply run and quietly return lower-quality results.
-
----
 
 ## The AI Model
 
@@ -908,7 +884,7 @@ Note: If WebGPU is unavailable or fails, the plugin automatically falls back to 
 | Feature | This Plugin (Local) | OpenAI API |
 |---------|--------------------| -----------|
 | **Cost** | Free | ~$0.02 per 1K papers |
-| **Privacy** | 100% local | Data sent to OpenAI |
+| **Privacy** | Local by default; remote inference optional | Data sent to OpenAI |
 | **Offline** | Yes (after model loads) | No |
 | **Quality** | Excellent (outperforms text-embedding-3-small) | Good |
 | **Speed** | ~70-130ms | ~100ms |

@@ -1,3 +1,5 @@
+import { inferenceBaseUrl } from './inference-http';
+import { bumpInferenceConfigRevision } from './reranker';
 /**
  * Model registry: single source of truth for selectable local embedding models.
  * See docs (SEARCH_ARCHITECTURE) for the curated set and per-model parameters.
@@ -7,7 +9,7 @@ declare const Zotero: any;
 export interface ModelConfig {
   id: string;              // stored as model_id in the DB (short id)
   label: string;           // UI label
-  runtime: 'onnx' | 'server'; // 'onnx' = in-process ChromeWorker; 'server' = local inference server
+  runtime: 'onnx' | 'server'; // 'onnx' = in-process ChromeWorker; 'server' = configured inference service
   hfPath: string;          // Hugging Face repo path, e.g. 'Xenova/bge-m3'
   dimensions: number;
   pooling: 'mean' | 'cls';
@@ -21,8 +23,9 @@ export interface ModelConfig {
   multilingual: boolean;
 
   // server-runtime only
-  baseUrl?: string;          // e.g. 'http://127.0.0.1:1234' (loopback enforced at request time)
+  baseUrl?: string;          // e.g. 'http://127.0.0.1:1234' (explicitly configured local or remote service)
   serverModelName?: string;  // the model id the server knows, e.g. 'text-embedding-nomic-embed-text-v1.5'
+  timeoutSeconds?: number;
   apiKey?: string;           // optional bearer token (vLLM)
 }
 
@@ -229,6 +232,7 @@ export interface ServerModelEntry {
   dimensions: number;
   queryPrefix: string;
   docPrefix: string;
+  timeoutSeconds?: number;
   apiKey?: string;
 }
 
@@ -267,7 +271,7 @@ function serverEntryToModelConfig(e: ServerModelEntry): ModelConfig {
     queryPrefix: e.queryPrefix, docPrefix: e.docPrefix,
     hfPath: '', onnxFile: '', files: [], bundled: false, approxSizeMB: 0, // onnx-only fields, unused
     multilingual: false,
-    baseUrl: e.baseUrl, serverModelName: e.serverModelName, apiKey: e.apiKey,
+    baseUrl: e.baseUrl, serverModelName: e.serverModelName, apiKey: e.apiKey, timeoutSeconds: e.timeoutSeconds,
   };
 }
 
@@ -288,13 +292,27 @@ export function getServerModels(): ModelConfig[] {
   return getServerModelEntries().map(serverEntryToModelConfig);
 }
 
+/** Preserve existing identities; new entries separate services even with equal model names. */
+export function serverModelIdentity(name: string, baseUrl: string): string {
+  const base = inferenceBaseUrl(baseUrl);
+  const existing = getServerModelEntries().find(e => {
+    try { return e.serverModelName === name && inferenceBaseUrl(e.baseUrl) === base; }
+    catch { return false; }
+  });
+  if (existing) return existing.id;
+  // URL encoding preserves the complete service identity without hash collisions.
+  return `${sanitizeServerModelId(name)}@${encodeURIComponent(base)}:${encodeURIComponent(name)}`;
+}
+
 export function addServerModel(entry: ServerModelEntry): void {
   const list = getServerModelEntries().filter(x => x.id !== entry.id);
   list.push(entry);
   Zotero.Prefs.set(SERVER_MODELS_PREF, JSON.stringify(list), true);
+  bumpInferenceConfigRevision();
 }
 
 export function removeServerModel(id: string): void {
   const list = getServerModelEntries().filter(x => x.id !== id);
   Zotero.Prefs.set(SERVER_MODELS_PREF, JSON.stringify(list), true);
+  bumpInferenceConfigRevision();
 }

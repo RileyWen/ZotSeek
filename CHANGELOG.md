@@ -2,6 +2,19 @@
 
 All notable changes to ZotSeek - Semantic Search for Zotero will be documented in this file.
 
+## [1.100.1] - 2026-11-15
+
+### Added
+- Independent embedding and reranker server settings with Bearer authentication, remote API URLs, editable model names and timeouts.
+- Optional reranking for single-query and multi-query semantic/hybrid search, with explicit failures and preserved passage locations.
+- Project-local npm dependencies and cache configuration.
+
+### Fixed
+- API keys can be entered before connecting, and authenticated model discovery uses the configured key.
+- Search windows reload changed inference settings instead of keeping stale credentials or cached rankings.
+
+---
+
 ## [1.23.1] - 2026-12-24
 
 ### Fixed
