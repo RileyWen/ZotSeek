@@ -214,6 +214,23 @@ export class QdrantClient {
         return grouped ? r.groups.flatMap((g: any) => g.hits) : r.points;
     }
 
+    async facet(collection: string, key: string, filter?: any, limit = 100000): Promise<Map<string, number>> {
+        if (!await this.exists(collection))
+            return new Map();
+        const r = await this.request(`/collections/${collection}/facet`, {
+            key,
+            limit,
+            exact: true,
+            ...(filter ? { filter } : {}),
+        });
+        const out = new Map<string, number>();
+        for (const h of r?.hits || []) {
+            if (h && h.value !== undefined)
+                out.set(String(h.value), Number(h.count) || 0);
+        }
+        return out;
+    }
+
     async collections(): Promise<string[]> {
         return (await this.request('/collections')).collections.map((c: any) => c.name);
     }

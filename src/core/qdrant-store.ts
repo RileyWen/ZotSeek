@@ -18,6 +18,23 @@ export const aliasFor = (modelId: string) => {
     return qdrantNamespace() + stableUUID(modelId).replace(/-/g, '');
 };
 const schemaCache = new Map<string, CollectionSchemaInfo>();
+let remoteCountsCache: { collection: string; at: number; counts: Map<string, number> } | null = null;
+function invalidateRemoteCounts() { remoteCountsCache = null; }
+async function remoteDocCounts(forceRefresh = false): Promise<Map<string, number> | null> {
+    const cfg = qdrantConfig();
+    if (cfg.mode !== 'remote' || !cfg.sharedCollection)
+        return null;
+    const now = Date.now();
+    if (!forceRefresh && remoteCountsCache && remoteCountsCache.collection === cfg.sharedCollection && now - remoteCountsCache.at < 15000)
+        return remoteCountsCache.counts;
+    try {
+        const counts = await client.facet(cfg.sharedCollection, 'documentKey', { must: [match('published', true)] });
+        remoteCountsCache = { collection: cfg.sharedCollection, at: now, counts };
+        return counts;
+    } catch {
+        return remoteCountsCache?.collection === cfg.sharedCollection ? remoteCountsCache.counts : null;
+    }
+}
 async function getSchema(collection: string): Promise<CollectionSchemaInfo> {
     const cached = schemaCache.get(collection);
     if (cached) return cached;
@@ -151,7 +168,13 @@ export async function recoverQdrantWrites(): Promise<void> {
     await local.setMetadata(JOURNAL, null);
 }
 async function write(op: any) {
-    return serial(async () => { await recoverQdrantWrites(); await local.setMetadata(JOURNAL, op); await applyWrite(op); await local.setMetadata(JOURNAL, null); });
+    return serial(async () => {
+        await recoverQdrantWrites();
+        await local.setMetadata(JOURNAL, op);
+        await applyWrite(op);
+        await local.setMetadata(JOURNAL, null);
+        invalidateRemoteCounts();
+    });
 }
 export async function synchronizeQdrant() { await writing; await recoverQdrantWrites(); }
 async function readable() {
@@ -263,6 +286,49 @@ const overrides: Record<string, any> = {
     getItemChunksByIdentity: qdrantItemChunks,
     getByIdentity: async (lk: string, ik: string) => (await qdrantItemChunks(lk, ik)).sort((a, b) => (a.chunkIndex ?? 0) - (b.chunkIndex ?? 0))[0],
     getChunkTextEmbeddings: async (lk: string, ik: string, model: string) => new Map((await qdrantItemChunks(lk, ik, model)).map(e => [e.chunkText || '', e.embedding])),
+    getStats: async () => {
+        const st = await local.getStats();
+        const remote = await remoteDocCounts(true);
+        if (remote && remote.size > 0) {
+            let totalChunks = 0;
+            for (const c of remote.values()) totalChunks += c;
+            const indexedPapers = remote.size;
+            return {
+                ...st,
+                totalPapers: Math.max(st.totalPapers, indexedPapers),
+                indexedPapers,
+                totalChunks,
+                avgChunksPerPaper: indexedPapers > 0 ? totalChunks / indexedPapers : 0,
+            };
+        }
+        return st;
+    },
+    getCoverage: async (modelId: string) => {
+        const cov = await local.getCoverage(modelId);
+        const remote = await remoteDocCounts(false);
+        if (remote && remote.size > 0) {
+            return {
+                covered: Math.max(cov.covered, remote.size),
+                total: Math.max(cov.total, remote.size),
+            };
+        }
+        return cov;
+    },
+    isIndexedByIdentity: async (lk: string, ik: string) => {
+        if (await local.isIndexedByIdentity(lk, ik))
+            return true;
+        const remote = await remoteDocCounts(false);
+        return remote ? remote.has(docKey({ libraryKey: lk, itemKey: ik })) : false;
+    },
+    isIndexed: async (id: number) => {
+        if (await local.isIndexed(id))
+            return true;
+        const ident = identityFromItem(Zotero.Items.get(id));
+        if (!ident)
+            return false;
+        const remote = await remoteDocCounts(false);
+        return remote ? remote.has(docKey(ident)) : false;
+    },
     deleteItem: async (lk: string, ik: string) => write({ type: 'delete', scope: 'item', libraryKey: lk, itemKey: ik, models: await models(), filter: filterFor(lk, ik) }),
     deleteChunksForItem: async (lk: string, ik: string, modelId?: string) => write({ type: 'delete', scope: 'chunks', libraryKey: lk, itemKey: ik, modelId, models: modelId ? [modelId] : await models(), filter: filterFor(lk, ik) }),
 };

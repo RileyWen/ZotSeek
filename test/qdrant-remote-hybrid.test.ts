@@ -91,6 +91,30 @@ test('remote Qdrant mode saves URL, API key, sharedCollection and sends api-key 
     assert.equal(qCall.body.prefetch[0].using, 'dense');
     assert.equal(qCall.body.prefetch[1].using, 'sparse');
     assert.equal(qCall.body.group_by, 'documentKey');
+
+    // Facet API for remote sharedCollection stats & cross-client deduplication
+    (globalThis as any).fetch = async (url: string, init: any) => {
+      seen.push({ url, method: init?.method || 'GET', headers: init?.headers || {}, body: init?.body ? JSON.parse(init.body) : undefined });
+      if (url.endsWith('/exists')) return { ok: true, json: async () => ({ result: { exists: true } }) };
+      if (url.endsWith('/facet')) {
+        return {
+          ok: true,
+          json: async () => ({
+            result: {
+              hits: [
+                { value: '["user","UKKX33TY"]', count: 92 },
+                { value: '["user","3QNGWNH6"]', count: 84 },
+              ],
+            },
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ result: {} }) };
+    };
+    const counts = await client.facet('zotero_library_v4l', 'documentKey', { must: [] });
+    assert.equal(counts.size, 2);
+    assert.equal(counts.get('["user","UKKX33TY"]'), 92);
+    assert.equal(counts.get('["user","3QNGWNH6"]'), 84);
   } finally {
     globalThis.fetch = origFetch;
   }
