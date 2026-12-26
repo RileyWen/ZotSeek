@@ -1,5 +1,6 @@
 import { initSettingsWorkspace, selectSettingsTab } from './settings-workspace';
-import { ensureQdrant } from '../core/qdrant-process';
+import { ensureQdrant, qdrantConfig } from '../core/qdrant-process';
+import { getModel } from '../core/model-registry';
 /**
  * Preferences pane handler
  * Manages the preference window UI and interactions
@@ -544,13 +545,50 @@ class PreferencesManager {
       setText('zotseek-stat-chunks', stats.totalChunks.toLocaleString());
       setText('zotseek-stat-storage', stats.storageSize);
       setText('zotseek-stat-dbpath', stats.databasePath || '-');
-      setText('zotseek-stat-model-line', getString('pref-modelLine', { model: stats.modelId }));
-      const avgBase = getString('pref-avgLine', { avg: Math.round(stats.avgChunksPerPaper * 10) / 10 });
-      const levelSummary = typeof stats.fulltextPapers === 'number'
-        ? `  ·  Full-text: ${stats.fulltextPapers}/${stats.indexedPapers}  ·  Abstract-only: ${stats.abstractOnlyPapers ?? 0}`
-        : '';
-      setText('zotseek-stat-avg-line', avgBase + levelSummary);
-      setText('zotseek-stat-lastindexed-line', getString('pref-lastIndexedLine', { date: stats.lastIndexed }));
+
+      const setSub = (id: string, text: string) => {
+        const el = doc.getElementById(id) as HTMLElement | null;
+        if (!el) return;
+        if (text) {
+          el.textContent = text;
+          el.style.display = 'block';
+        } else {
+          el.style.display = 'none';
+        }
+      };
+
+      const avgRounded = Math.round((stats.avgChunksPerPaper || 0) * 10) / 10;
+      const qCfg = qdrantConfig();
+      const isRemoteShared = qCfg.mode === 'remote' && !!qCfg.sharedCollection;
+
+      // Put full-text/abstract breakdown cleanly inside the Papers card
+      if (typeof stats.fulltextPapers === 'number') {
+        setSub('zotseek-stat-papers-sub', `✓ ${stats.fulltextPapers} full-text · A ${stats.abstractOnlyPapers ?? 0} abstract`);
+      } else {
+        setSub('zotseek-stat-papers-sub', '');
+      }
+      setSub('zotseek-stat-chunks-sub', stats.indexedPapers > 0 ? `${avgRounded} / paper` : '');
+      setSub('zotseek-stat-storage-sub', isRemoteShared ? `Remote: ${qCfg.sharedCollection}` : '');
+
+      // Human-readable model name (avoid raw URL-encoded server:... identity string)
+      const modelInfo = getModel(stats.modelId);
+      const displayModel = modelInfo?.label
+        || (stats.modelId.startsWith('server:')
+          ? decodeURIComponent(stats.modelId.split(':').slice(2).join(':') || stats.modelId)
+          : stats.modelId);
+      setText('zotseek-stat-model-line', getString('pref-modelLine', { model: displayModel }));
+      const avgLineEl = doc.getElementById('zotseek-stat-avg-line') as HTMLElement | null;
+      if (avgLineEl) {
+        if (isRemoteShared) {
+          avgLineEl.textContent = `Qdrant: ${qCfg.remoteUrl?.replace(/^https?:\/\//, '')}`;
+        } else {
+          avgLineEl.textContent = getString('pref-avgLine', { avg: avgRounded });
+        }
+      }
+      const lastLabel = (stats.lastIndexed === 'Never' && isRemoteShared && stats.indexedPapers > 0)
+        ? 'Synced remotely'
+        : stats.lastIndexed;
+      setText('zotseek-stat-lastindexed-line', getString('pref-lastIndexedLine', { date: lastLabel }));
 
       // Handle index duration display
       const durationLabel = doc.getElementById('zotseek-stat-duration-label');

@@ -145,26 +145,29 @@
   <!-- Stats Cards Row -->
   <html:div style="display: flex; gap: 12px; margin: 8px 0 12px 0;">
     <!-- Papers Card -->
-    <html:div class="zotseek-stat-card-papers" style="flex: 1; border-radius: 8px; padding: 12px; text-align: center;">
+    <html:div class="zotseek-stat-card-papers" style="flex: 1; border-radius: 8px; padding: 12px 10px; text-align: center;">
       <html:div id="zotseek-stat-papers" style="font-size: 24px; font-weight: 600; color: var(--zotseek-blue);">-</html:div>
       <html:div data-l10n-id="zotseek-pref-papersIndexed" style="font-size: 11px; color: var(--zotseek-blue); margin-top: 2px;">Papers Indexed</html:div>
+      <html:div id="zotseek-stat-papers-sub" style="font-size: 10px; color: var(--zotseek-text-secondary); margin-top: 4px; display: none;"></html:div>
     </html:div>
     <!-- Chunks Card -->
-    <html:div class="zotseek-stat-card-chunks" style="flex: 1; border-radius: 8px; padding: 12px; text-align: center;">
+    <html:div class="zotseek-stat-card-chunks" style="flex: 1; border-radius: 8px; padding: 12px 10px; text-align: center;">
       <html:div id="zotseek-stat-chunks" style="font-size: 24px; font-weight: 600; color: var(--zotseek-green);">-</html:div>
       <html:div data-l10n-id="zotseek-pref-totalChunks" style="font-size: 11px; color: var(--zotseek-green); margin-top: 2px;">Total Chunks</html:div>
+      <html:div id="zotseek-stat-chunks-sub" style="font-size: 10px; color: var(--zotseek-text-secondary); margin-top: 4px; display: none;"></html:div>
     </html:div>
     <!-- Storage Card -->
-    <html:div class="zotseek-stat-card-storage" style="flex: 1; border-radius: 8px; padding: 12px; text-align: center;">
+    <html:div class="zotseek-stat-card-storage" style="flex: 1; border-radius: 8px; padding: 12px 10px; text-align: center;">
       <html:div id="zotseek-stat-storage" style="font-size: 24px; font-weight: 600; color: var(--zotseek-orange);">-</html:div>
       <html:div data-l10n-id="zotseek-pref-storageUsed" style="font-size: 11px; color: var(--zotseek-orange); margin-top: 2px;">Storage Used</html:div>
+      <html:div id="zotseek-stat-storage-sub" style="font-size: 10px; color: var(--zotseek-text-secondary); margin-top: 4px; display: none;"></html:div>
     </html:div>
   </html:div>
 
   <!-- Secondary Stats -->
-  <html:div style="font-size: 11px; color: var(--zotseek-text-secondary); margin-bottom: 8px;">
-    <html:span id="zotseek-stat-model-line" style="margin-right: 16px;">-</html:span>
-    <html:span id="zotseek-stat-avg-line" style="margin-right: 16px;">-</html:span>
+  <html:div style="display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 11px; line-height: 1.5; color: var(--zotseek-text-secondary); margin-bottom: 10px;">
+    <html:span id="zotseek-stat-model-line">-</html:span>
+    <html:span id="zotseek-stat-avg-line">-</html:span>
     <html:span id="zotseek-stat-lastindexed-line">-</html:span>
   </html:div>
 
