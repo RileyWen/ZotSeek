@@ -139,8 +139,9 @@ async function applyWrite(op: any): Promise<void> {
         await publishRebuild(op);
     }
     else if (op.type === 'delete') {
-        for (const model of op.models)
-            await client.remove(aliasFor(model), op.filter);
+        const targets = new Set<string>((op.models as string[]).map(aliasFor));
+        for (const col of targets)
+            await client.remove(col, op.filter);
         if (op.scope === 'model')
             await local.deleteModelEmbeddings(op.models[0]);
         else if (op.scope === 'item')
@@ -183,7 +184,13 @@ async function readable() {
     else
         await synchronizeQdrant();
 }
-async function models(): Promise<string[]> { return (await local.getPerModelStats()).map(e => e.modelId); }
+async function models(): Promise<string[]> {
+    const list = (await local.getPerModelStats()).map(e => e.modelId);
+    const active = getActiveModelId();
+    if (active && !list.includes(active))
+        list.push(active);
+    return list;
+}
 async function dropOwned() {
     const ns = qdrantNamespace();
     for (const name of await client.collections())
