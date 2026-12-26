@@ -251,7 +251,7 @@ export async function qdrantItemChunks(libraryKey: string, itemKey: string, mode
     });
 }
 export async function deleteQdrantModel(modelId: string) {
-    await write({ type: 'delete', scope: 'model', models: [modelId], filter: {}, modelId });
+    await write({ type: 'delete', scope: 'model', models: [modelId], filter: { must: [match('modelId', modelId)] }, modelId });
 }
 const overrides: Record<string, any> = {
     putBatch: putQdrant,
@@ -286,6 +286,13 @@ async function stageTable() { await local.init(); await Zotero.DB.queryAsync('CR
 export async function beginQdrantRebuild(model: string, dims: number) {
     await synchronizeQdrant();
     await stageTable();
+    const shared = qdrantConfig().sharedCollection;
+    if (shared) {
+        await collectionFor(model, dims);
+        await Zotero.DB.queryAsync('DELETE FROM zotseek.qdrant_rebuild');
+        Zotero.Prefs.set('zotseek.qdrantRebuild', JSON.stringify({ model, physical: shared, shared: true }), true);
+        return;
+    }
     const physical = `${aliasFor(model)}_rebuild_${Date.now().toString(36)}`;
     await client.create(physical, dims);
     await Zotero.DB.queryAsync('DELETE FROM zotseek.qdrant_rebuild');
@@ -301,13 +308,15 @@ async function publishRebuild(op: any) {
         await metadataOnly(bodies.map((s: string) => JSON.parse(s)), false);
         offset += bodies.length;
     }
-    const alias = aliasFor(op.model);
-    const aliases = (await client.request('/aliases')).aliases;
-    const actions: any[] = [];
-    if (aliases.some((a: any) => a.alias_name === alias))
-        actions.push({ delete_alias: { alias_name: alias } });
-    actions.push({ create_alias: { collection_name: op.physical, alias_name: alias } });
-    await client.request('/collections/aliases', { actions });
+    if (!op.shared) {
+        const alias = aliasFor(op.model);
+        const aliases = (await client.request('/aliases')).aliases;
+        const actions: any[] = [];
+        if (aliases.some((a: any) => a.alias_name === alias))
+            actions.push({ delete_alias: { alias_name: alias } });
+        actions.push({ create_alias: { collection_name: op.physical, alias_name: alias } });
+        await client.request('/collections/aliases', { actions });
+    }
     Zotero.Prefs.clear('zotseek.qdrantRebuild', true);
 }
 export async function finishQdrantRebuild(success: boolean) {
@@ -319,7 +328,8 @@ export async function finishQdrantRebuild(success: boolean) {
         // Complete any staged request first; its explicit target remains the shadow collection.
         try {
             await recoverQdrantWrites();
-            await client.drop(state.physical);
+            if (!state.shared)
+                await client.drop(state.physical);
         }
         finally {
             Zotero.Prefs.clear('zotseek.qdrantRebuild', true);

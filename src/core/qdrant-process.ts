@@ -100,7 +100,7 @@ export async function stopQdrant(): Promise<void> {
     }
 }
 
-async function ready(baseUrl: string, apiKey?: string, path = '/readyz'): Promise<boolean> {
+async function ready(baseUrl: string, apiKey?: string, path = '/readyz'): Promise<{ ok: boolean; detail?: string }> {
     const AC = typeof AbortController !== 'undefined' ? AbortController : Zotero.getMainWindow?.()?.AbortController;
     const ctrl = AC ? new AC() : null;
     let timer: any;
@@ -108,12 +108,15 @@ async function ready(baseUrl: string, apiKey?: string, path = '/readyz'): Promis
     if (apiKey) headers['api-key'] = apiKey;
     try {
         return await Promise.race([
-            fetch(`${baseUrl}${path}`, { ...(ctrl ? { signal: ctrl.signal } : {}), headers, redirect: 'error' }).then(r => r.ok),
-            new Promise<boolean>(resolve => { timer = setTimeout(() => { resolve(false); ctrl?.abort(); }, 4000); }),
+            fetch(`${baseUrl}${path}`, { ...(ctrl ? { signal: ctrl.signal } : {}), headers, redirect: 'error' })
+                .then(r => r.ok ? { ok: true } : { ok: false, detail: `HTTP ${r.status} ${r.statusText || ''}`.trim() }),
+            new Promise<{ ok: boolean; detail: string }>(resolve => {
+                timer = setTimeout(() => { ctrl?.abort(); resolve({ ok: false, detail: 'timed out after 8s' }); }, 8000);
+            }),
         ]);
     }
-    catch {
-        return false;
+    catch (e: any) {
+        return { ok: false, detail: e?.message || String(e) };
     }
     finally {
         clearTimeout(timer);
@@ -129,10 +132,10 @@ export async function ensureQdrant(): Promise<void> {
     if (cfg.mode === 'remote') {
         if (!cfg.remoteUrl)
             throw new Error('Configure the remote Qdrant URL in Settings → ZotSeek → Vector database');
-        const ok = await ready(cfg.remoteUrl, cfg.apiKey, '/collections');
-        if (!ok) {
-            status = 'Remote unreachable';
-            throw new Error(`Remote Qdrant at ${cfg.remoteUrl} is unreachable or rejected the API key`);
+        const probe = await ready(cfg.remoteUrl, cfg.apiKey, '/collections');
+        if (!probe.ok) {
+            status = `Remote unreachable (${probe.detail || 'unknown error'})`;
+            throw new Error(`Remote Qdrant at ${cfg.remoteUrl} failed: ${probe.detail || 'unreachable or rejected API key'}`);
         }
         status = 'Remote ready';
         return;
@@ -140,7 +143,7 @@ export async function ensureQdrant(): Promise<void> {
     if (stopping)
         throw new Error('Qdrant is stopping');
     if (child) {
-        if (await ready(`http://127.0.0.1:${cfg.port}`))
+        if ((await ready(`http://127.0.0.1:${cfg.port}`)).ok)
             return;
         throw new Error('The owned Qdrant process is not ready. Check its log, then restart it.');
     }
@@ -149,7 +152,7 @@ export async function ensureQdrant(): Promise<void> {
     starting = (async () => {
         if (!cfg.binary || !cfg.dataDir)
             throw new Error('Configure the Qdrant executable and data directory in Settings → ZotSeek → Vector database');
-        if (await ready(`http://127.0.0.1:${cfg.port}`))
+        if ((await ready(`http://127.0.0.1:${cfg.port}`)).ok)
             throw new Error(`Port ${cfg.port} is already in use. Choose a different port; ZotSeek will not take over another process.`);
         const stat = await IOUtils.stat(cfg.binary);
         if (stat.type !== 'regular')
@@ -174,7 +177,7 @@ export async function ensureQdrant(): Promise<void> {
         while (Date.now() < deadline) {
             if (!child)
                 throw new Error(`Qdrant exited during startup. ${logTail.slice(-1200) || 'Open its log for details.'}`);
-            if (await ready(`http://127.0.0.1:${cfg.port}`)) {
+            if ((await ready(`http://127.0.0.1:${cfg.port}`)).ok) {
                 status = 'Ready';
                 return;
             }

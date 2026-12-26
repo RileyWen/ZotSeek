@@ -122,7 +122,7 @@ export class QdrantClient {
                 on_disk_payload: true,
             };
         await this.request(`/collections/${collection}`, body, 'PUT');
-        for (const key of ['documentKey', 'libraryKey', 'itemKey', 'collectionKeys', 'revision'])
+        for (const key of ['documentKey', 'libraryKey', 'itemKey', 'collectionKeys', 'revision', 'modelId'])
             await this.request(`/collections/${collection}/index?wait=true`, { field_name: key, field_schema: 'keyword' }, 'PUT');
         await this.request(`/collections/${collection}/index?wait=true`, { field_name: 'published', field_schema: 'bool' }, 'PUT').catch(() => { });
     }

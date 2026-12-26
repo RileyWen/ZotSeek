@@ -623,7 +623,7 @@ class PreferencesManager {
     const Z = getZotero();
     if (Z?.ZotSeek) {
       try { await embeddingPipeline.init(); await ensureQdrant(); await Z.ZotSeek.rebuildIndex(); }
-      catch (e: any) { selectSettingsTab(this.window?.document, 'models'); Services.prompt.alert(this.window, 'ZotSeek', e.message); }
+      catch (e: any) { selectSettingsTab(this.window?.document, /qdrant/i.test(String(e?.message)) ? 'database' : 'models'); Services.prompt.alert(this.window, 'ZotSeek', e.message); }
       // Stats will be refreshed after rebuild completes
     }
   }
@@ -635,7 +635,7 @@ class PreferencesManager {
     const Z = getZotero();
     if (Z?.ZotSeek) {
       try { await embeddingPipeline.init(); await ensureQdrant(); Z.ZotSeek.indexLibrary(); }
-      catch (e: any) { selectSettingsTab(this.window?.document, 'models'); Services.prompt.alert(this.window, 'ZotSeek', e.message); }
+      catch (e: any) { selectSettingsTab(this.window?.document, /qdrant/i.test(String(e?.message)) ? 'database' : 'models'); Services.prompt.alert(this.window, 'ZotSeek', e.message); }
       // Stats will be refreshed after indexing completes
     }
   }
