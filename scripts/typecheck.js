@@ -26,7 +26,7 @@ const shouldUpdate = process.argv.slice(2).includes('--update');
 /** `src/foo.ts(12,34): error TS2339: Message.` -> signature without position. */
 function parseErrors(stdout) {
   const errors = [];
-  for (const line of stdout.split('\n')) {
+  for (const line of stdout.split(/\r?\n/)) {
     const match = line.match(/^(.+?)\((\d+),(\d+)\): error (TS\d+): (.*)$/);
     if (!match) continue;
     const [, file, lineNo, , code, message] = match;

@@ -106,7 +106,7 @@ test('the module graph reachable from src/index.ts is non-trivial', () => {
   const graph = moduleGraph(entry);
   assert.ok(graph.length > 15, `expected the main bundle graph, got ${graph.length} files`);
   assert.ok(
-    graph.some((f) => f.endsWith('core/text-extractor.ts')),
+    graph.some((f) => f.replace(/\\/g, '/').endsWith('core/text-extractor.ts')),
     'text-extractor.ts should be reachable from the entry point',
   );
 });
