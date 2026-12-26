@@ -24,12 +24,15 @@ export interface ModelConfig {
 
   // server-runtime only
   baseUrl?: string;          // e.g. 'http://127.0.0.1:1234' (explicitly configured local or remote service)
-  serverModelName?: string;  // the model id the server knows, e.g. 'text-embedding-nomic-embed-text-v1.5'
+  serverModelName?: string;  // the model id the server knows, e.g. 'voyage/voyage-4-large'
+  queryServerModelName?: string; // optional lighter query model sharing vector space, e.g. 'voyage/voyage-4-lite'
+  sendInputType?: boolean;   // send input_type='document'|'query' (Voyage AI / LiteLLM)
+  outputDimension?: number;  // optional output_dimension override (e.g. 1024)
   batchSize?: number;
   concurrency?: number;
   serviceId?: string;
   timeoutSeconds?: number;
-  apiKey?: string;           // optional bearer token (vLLM)
+  apiKey?: string;           // optional bearer token (vLLM / LiteLLM)
 }
 
 const COMMON_FILES = [
@@ -233,6 +236,9 @@ export interface ServerModelEntry {
   label: string;
   baseUrl: string;
   serverModelName: string;
+  queryServerModelName?: string;
+  sendInputType?: boolean;
+  outputDimension?: number;
   dimensions: number;
   queryPrefix: string;
   docPrefix: string;
@@ -278,7 +284,7 @@ function serverEntryToModelConfig(e: ServerModelEntry): ModelConfig {
     queryPrefix: e.queryPrefix, docPrefix: e.docPrefix,
     hfPath: '', onnxFile: '', files: [], bundled: false, approxSizeMB: 0, // onnx-only fields, unused
     multilingual: false,
-    baseUrl: e.baseUrl, serverModelName: e.serverModelName, apiKey: e.apiKey, timeoutSeconds: e.timeoutSeconds, batchSize: e.batchSize, concurrency: e.concurrency, serviceId: e.serviceId,
+    baseUrl: e.baseUrl, serverModelName: e.serverModelName, queryServerModelName: e.queryServerModelName, sendInputType: e.sendInputType, outputDimension: e.outputDimension, apiKey: e.apiKey, timeoutSeconds: e.timeoutSeconds, batchSize: e.batchSize, concurrency: e.concurrency, serviceId: e.serviceId,
   };
 }
 

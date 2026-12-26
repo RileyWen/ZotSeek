@@ -1,6 +1,8 @@
 /** Qdrant vectors + SQLite text/metadata. No global vector reads in application queries. */
 import { vectorStoreSQLite as local, PaperEmbedding } from './vector-store-sqlite';
-import { QdrantClient, match, qdrantNamespace, stableUUID } from './qdrant-client';
+import { QdrantClient, CollectionSchemaInfo, match, qdrantNamespace, stableUUID } from './qdrant-client';
+import { qdrantConfig } from './qdrant-process';
+import { getJiebaTokenizer } from './jieba-sparse';
 import { getActiveModelId, getModel } from './model-registry';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey, libraryKeyFromLocalID } from './identity-resolver';
 import type { SearchOptions, SearchResult } from './search-engine';
@@ -10,7 +12,29 @@ const docKey = (e: {
     libraryKey: string;
     itemKey: string;
 }) => JSON.stringify([e.libraryKey, e.itemKey]);
-export const aliasFor = (modelId: string) => qdrantNamespace() + stableUUID(modelId).replace(/-/g, '');
+export const aliasFor = (modelId: string) => {
+    const shared = qdrantConfig().sharedCollection;
+    if (shared) return shared;
+    return qdrantNamespace() + stableUUID(modelId).replace(/-/g, '');
+};
+const schemaCache = new Map<string, CollectionSchemaInfo>();
+async function getSchema(collection: string): Promise<CollectionSchemaInfo> {
+    const cached = schemaCache.get(collection);
+    if (cached) return cached;
+    const s = await client.schema(collection);
+    schemaCache.set(collection, s);
+    return s;
+}
+async function tryBuildSparse(text: string, isQuery: boolean) {
+    if (!text) return undefined;
+    try {
+        const tok = await getJiebaTokenizer();
+        const sv = tok.buildSparseVector(text, isQuery);
+        return sv.indices.length > 0 ? sv : undefined;
+    } catch {
+        return undefined;
+    }
+}
 const filterFor = (lk?: string, ik?: string) => ({ must: [...(lk ? [match('libraryKey', lk)] : []), ...(ik ? [match('itemKey', ik)] : [])] });
 const JOURNAL = 'qdrant.pending';
 let writing: Promise<any> = Promise.resolve();
@@ -20,23 +44,30 @@ async function serial<T>(work: () => Promise<T>): Promise<T> {
     return result;
 }
 export async function collectionFor(model: string, dims?: number): Promise<string> {
+    const shared = qdrantConfig().sharedCollection;
     const alias = aliasFor(model);
     if (!await client.exists(alias)) {
         if (!dims)
             return alias;
-        const physical = `${alias}_d${dims}`;
-        await client.create(physical, dims);
-        try {
-            await client.request('/collections/aliases', { actions: [{ create_alias: { collection_name: physical, alias_name: alias } }] });
-        }
-        catch (e) {
-            if (!await client.exists(alias))
-                throw e;
+        if (shared) {
+            await client.create(alias, dims, { hybrid: true });
+            schemaCache.delete(alias);
+        } else {
+            const physical = `${alias}_d${dims}`;
+            await client.create(physical, dims, { hybrid: true });
+            try {
+                await client.request('/collections/aliases', { actions: [{ create_alias: { collection_name: physical, alias_name: alias } }] });
+            }
+            catch (e) {
+                if (!await client.exists(alias))
+                    throw e;
+            }
+            schemaCache.delete(alias);
         }
     }
     if (dims) {
-        const info = await client.request(`/collections/${alias}`);
-        if (info.config.params.vectors.size !== dims)
+        const sc = await getSchema(alias);
+        if (sc.dims !== dims)
             throw new Error('Qdrant vector dimension mismatch: create a different embedding model identity');
     }
     return alias;
@@ -50,11 +81,30 @@ async function applyWrite(op: any): Promise<void> {
         const rows: PaperEmbedding[] = op.rows;
         const model = rows[0].modelId;
         const alias = op.target || await collectionFor(model, rows[0].embedding.length);
+        const sc = await getSchema(alias);
         const revision = op.revision;
         const docs = [...new Set(rows.map(docKey))];
-        await client.upsert(alias, rows.map(e => ({ id: stableUUID(JSON.stringify([model, docKey(e), revision, e.chunkIndex ?? 0])),
-            vector: e.embedding, payload: { ...e, embedding: undefined, itemId: undefined, libraryId: undefined,
-                documentKey: docKey(e), revision, published: false } })));
+        const points = await Promise.all(rows.map(async e => {
+            const sparse = sc.hasSparse ? await tryBuildSparse(`${e.title || ''}\n\n${e.chunkText || ''}`.trim(), false) : undefined;
+            const vector = sc.namedDense
+                ? { dense: e.embedding, ...(sparse ? { sparse } : {}) }
+                : e.embedding;
+            return {
+                id: stableUUID(JSON.stringify([model, docKey(e), revision, e.chunkIndex ?? 0])),
+                vector,
+                payload: {
+                    ...e,
+                    text: e.chunkText,
+                    embedding: undefined,
+                    itemId: undefined,
+                    libraryId: undefined,
+                    documentKey: docKey(e),
+                    revision,
+                    published: false,
+                },
+            };
+        }));
+        await client.upsert(alias, points);
         // Queries are blocked while this durable journal is present. Replaying any
         // phase is idempotent, including after a remote success / local crash.
         await client.request(`/collections/${alias}/points/payload?wait=true`, { payload: { published: true }, filter: { must: [match('revision', revision)] } });
@@ -133,7 +183,7 @@ export async function putQdrant(rows: PaperEmbedding[], options?: {
         await write({ type: 'put', target: staging?.model === model ? staging.physical : undefined, rebuild: staging?.model === model, rows: batch, replaceItems: !!options?.replaceItems, ...(skipList?.length ? { skipItemModelsFor: skipList } : {}), revision: stableUUID(JSON.stringify(batch.map(e => [e.itemKey, e.contentHash, e.indexedAt, e.chunkIndex]))) });
     }
 }
-export async function queryQdrant(vector: number[], options: SearchOptions = {}, excludedDocs: string[] = []): Promise<SearchResult[]> {
+export async function queryQdrant(vector: number[], options: SearchOptions = {}, excludedDocs: string[] = [], queryText?: string): Promise<SearchResult[]> {
     await readable();
     const alias = await collectionFor(getActiveModelId());
     if (!await client.exists(alias)) {
@@ -142,6 +192,7 @@ export async function queryQdrant(vector: number[], options: SearchOptions = {},
             throw new Error('An old SQLite index exists. Import it in Vector database settings, or rebuild the index into Qdrant.');
         return [];
     }
+    const sc = await getSchema(alias);
     const must: any[] = [match('published', true)];
     const must_not: any[] = [match('libraryKey', 'orphan')];
     if (options.libraryId !== undefined) {
@@ -158,20 +209,46 @@ export async function queryQdrant(vector: number[], options: SearchOptions = {},
     }
     if (excludedDocs.length)
         must_not.push(match('documentKey', excludedDocs));
-    const points = await client.query(alias, vector, { must, must_not }, options.topK ?? 20, !options.returnAllChunks, options.minSimilarity ?? 0.3);
+    const sparse = (sc.hasSparse && queryText) ? await tryBuildSparse(queryText, true) : undefined;
+    const points = await client.query(
+        alias,
+        vector,
+        { must, must_not },
+        options.topK ?? 20,
+        !options.returnAllChunks,
+        options.minSimilarity ?? 0.3,
+        { namedDense: sc.namedDense, sparse },
+    );
     return Promise.all(points.map(async (p: any) => {
         const e = p.payload;
         const itemPk = await Zotero.DB.valueQueryAsync('SELECT item_pk FROM zotseek.items WHERE library_key = ? AND item_key = ?', [e.libraryKey, e.itemKey]);
-        return { ...e, itemPk: Number(itemPk) || e.itemPk || 0, itemId: localItemIDFromIdentity(e) ?? undefined,
-            libraryId: localLibraryIDFromKey(e.libraryKey) ?? undefined, similarity: p.score, matchedChunkIndex: e.chunkIndex ?? 0 };
+        return {
+            ...e,
+            chunkText: e.chunkText ?? e.text,
+            itemPk: Number(itemPk) || e.itemPk || 0,
+            itemId: localItemIDFromIdentity(e) ?? undefined,
+            libraryId: localLibraryIDFromKey(e.libraryKey) ?? undefined,
+            similarity: p.score,
+            matchedChunkIndex: e.chunkIndex ?? 0,
+        };
     }));
 }
 export async function qdrantItemChunks(libraryKey: string, itemKey: string, model = getActiveModelId()): Promise<PaperEmbedding[]> {
     await readable();
     const points = await client.scroll(aliasFor(model), { must: [...filterFor(libraryKey, itemKey).must, match('published', true)] });
     const pk = await Zotero.DB.valueQueryAsync('SELECT item_pk FROM zotseek.items WHERE library_key = ? AND item_key = ?', [libraryKey, itemKey]);
-    return points.map(p => ({ ...p.payload, embedding: p.vector || [], itemPk: Number(pk) || 0,
-        itemId: localItemIDFromIdentity(p.payload) ?? undefined, libraryId: localLibraryIDFromKey(libraryKey) ?? undefined }));
+    return points.map(p => {
+        const rawVec: any = p.vector;
+        const denseVec = Array.isArray(rawVec) ? rawVec : (Array.isArray(rawVec?.dense) ? rawVec.dense : []);
+        return {
+            ...p.payload,
+            chunkText: p.payload?.chunkText ?? p.payload?.text,
+            embedding: denseVec,
+            itemPk: Number(pk) || 0,
+            itemId: localItemIDFromIdentity(p.payload) ?? undefined,
+            libraryId: localLibraryIDFromKey(libraryKey) ?? undefined,
+        };
+    });
 }
 export async function deleteQdrantModel(modelId: string) {
     await write({ type: 'delete', scope: 'model', models: [modelId], filter: {}, modelId });

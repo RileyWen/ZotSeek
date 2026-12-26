@@ -221,7 +221,11 @@ async function embedChunks(
     const vectors = await embedBatches(chunks, {
       batchSize: Math.max(1, Math.min(128, Math.floor(model.batchSize || 32))),
       concurrency: Math.max(1, Math.min(8, Math.floor(model.concurrency || 2))),
-      embed: (group, signal) => client.embed(group.map(c => applyPrefix(c.text, 'doc', model)), 3, signal),
+      embed: (group, signal) => client.embed(group.map(c => applyPrefix(c.text, 'doc', model)), 3, signal, {
+        modelOverride: model.serverModelName,
+        inputType: model.sendInputType ? 'document' : undefined,
+        outputDimension: model.outputDimension,
+      }),
       checkpoint: async () => { await onProgress(reported); },
       progress: async (completed) => { reported = Math.max(reported, completed); await onProgress(reported); },
     });

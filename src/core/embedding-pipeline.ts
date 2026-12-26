@@ -311,7 +311,13 @@ export class EmbeddingPipeline {
       const prefixed = applyPrefix(text, kind, this.model);
       // Search queries fail fast (1 retry); documents get the full backoff (3).
       const retries = kind === 'query' ? 1 : 3;
-      const [embedding] = await this.serverClient!.embed([prefixed], retries);
+      const modelOverride = kind === 'query' ? (this.model.queryServerModelName || this.model.serverModelName) : this.model.serverModelName;
+      const inputType = this.model.sendInputType ? (kind === 'query' ? 'query' : 'document') : undefined;
+      const [embedding] = await this.serverClient!.embed([prefixed], retries, undefined, {
+        modelOverride,
+        inputType,
+        outputDimension: this.model.outputDimension,
+      });
       return { embedding, modelId: this.model.id, processingTimeMs: Date.now() - start };
     }
     for (let attempt = 0; ; attempt++) {
@@ -388,7 +394,11 @@ export class EmbeddingPipeline {
       throw new Error('embedDocuments is only available with a server-backed model');
     }
     const prefixed = texts.map(t => applyPrefix(t, 'doc', this.model));
-    return this.serverClient.embed(prefixed);
+    return this.serverClient.embed(prefixed, 3, undefined, {
+      modelOverride: this.model.serverModelName,
+      inputType: this.model.sendInputType ? 'document' : undefined,
+      outputDimension: this.model.outputDimension,
+    });
   }
 
   serverSession(): { client: ServerEmbeddingClient; model: ModelConfig } {
@@ -410,6 +420,9 @@ export class EmbeddingPipeline {
     // Compare persisted connection settings so key rotation reaches both.
     return active.baseUrl === this.model.baseUrl && active.apiKey === this.model.apiKey
       && active.serverModelName === this.model.serverModelName
+      && active.queryServerModelName === this.model.queryServerModelName
+      && active.sendInputType === this.model.sendInputType
+      && active.outputDimension === this.model.outputDimension
       && active.timeoutSeconds === this.model.timeoutSeconds
       && active.dimensions === this.model.dimensions;
   }

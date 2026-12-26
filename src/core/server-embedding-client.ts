@@ -10,20 +10,32 @@ export class ServerUnavailableError extends Error {
   }
 }
 
+export interface EmbedRequestOptions {
+  modelOverride?: string;
+  inputType?: 'document' | 'query';
+  outputDimension?: number;
+}
+
 export class ServerEmbeddingClient extends InferenceHttpClient {
   constructor(cfg: ServerClientConfig) { super(cfg, 300); }
 
-  async probe(): Promise<number> {
-    return (await this.embed(['zotseek probe'], 0))[0].length;
+  async probe(opts?: EmbedRequestOptions): Promise<number> {
+    return (await this.embed(['zotseek probe'], 0, undefined, opts))[0].length;
   }
 
-  async embed(input: string | string[], retries = 3, signal?: AbortSignal): Promise<number[][]> {
+  async embed(input: string | string[], retries = 3, signal?: AbortSignal, opts?: EmbedRequestOptions): Promise<number[][]> {
     const count = typeof input === 'string' ? 1 : input.length;
     if (!count) return [];
+    const reqBody: Record<string, any> = {
+      model: opts?.modelOverride || this.cfg.serverModelName,
+      input,
+    };
+    if (opts?.inputType) reqBody.input_type = opts.inputType;
+    if (opts?.outputDimension && opts.outputDimension > 0) reqBody.output_dimension = opts.outputDimension;
     for (let attempt = 0; ; attempt++) {
       try {
         const json = await this.request('embeddings', {
-          method: 'POST', body: JSON.stringify({ model: this.cfg.serverModelName, input }),
+          method: 'POST', body: JSON.stringify(reqBody),
         }, undefined, signal);
         const data = Array.isArray(json?.data) ? [...json.data] : [];
         if (data.length !== count) throw new Error('Embedding response has an incorrect vector count');
@@ -43,7 +55,7 @@ export class ServerEmbeddingClient extends InferenceHttpClient {
         // authentication/configuration errors require intervention.
         if (e?.status === 413 && Array.isArray(input) && input.length > 1) {
           const mid = Math.ceil(input.length/2);
-          return [...await this.embed(input.slice(0,mid), retries, signal), ...await this.embed(input.slice(mid), retries, signal)];
+          return [...await this.embed(input.slice(0,mid), retries, signal, opts), ...await this.embed(input.slice(mid), retries, signal, opts)];
         }
         if ((e?.status >= 500 || e?.status === 429) && attempt < retries) {
           if (signal?.aborted) throw new Error('Cancelled by user');

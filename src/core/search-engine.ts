@@ -146,7 +146,7 @@ export class SearchEngine {
 
     const queryFloat32 = opts.queryEmbedding ?? (await this.embedQueryNormalized(query));
 
-    const results = await queryQdrant(Array.from(queryFloat32), opts);
+    const results = await queryQdrant(Array.from(queryFloat32), opts, [], query);
     this.logger.info(`Qdrant returned ${results.length} results in ${Date.now() - startTime}ms`);
     return results;
   }

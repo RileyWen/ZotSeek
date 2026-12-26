@@ -96,6 +96,8 @@ export function initSettingsWorkspace(doc: any): void {
     concurrent.max = '8';
     const prefixes = el('details', '', add);
     el('summary', t('Advanced embedding options', '向量模型高级选项'), prefixes);
+    const queryModelID = field(prefixes, t('Query model ID (optional, asymmetric)', '查询专用模型 ID（可选，如 voyage-4-lite）'));
+    const sendInputType = field(prefixes, t('Send input_type (Voyage / LiteLLM)', '发送 input_type（Voyage / LiteLLM）'), 'checkbox');
     const qp = field(prefixes, t('Query prefix', '查询前缀'));
     const dp = field(prefixes, t('Document prefix', '文档前缀'));
     const makeDefault = field(add, t('Set as default', '设为默认'), 'checkbox');
@@ -107,7 +109,7 @@ export function initSettingsWorkspace(doc: any): void {
         return; discovered.replaceChildren(); option(discovered, '', t('Choose a model', '请选择模型')); for (const id of list)
         option(discovered, id, id); notice.textContent = t(`${list.length} models available. Choose one from Available models.`, `已获取 ${list.length} 个模型，请在“获取的模型”中选择。`); });
     discovered.addEventListener('change', () => { modelID.value = discovered.value; displayName.value = discovered.value; const p = inferServerPrefixes(modelID.value); qp.value = p.queryPrefix; dp.value = p.docPrefix; invalidate(); });
-    for (const input of [connection, role, modelID, timeout, size, concurrent, qp, dp])
+    for (const input of [connection, role, modelID, queryModelID, sendInputType, timeout, size, concurrent, qp, dp])
         input.addEventListener('input', invalidate);
     role.addEventListener('change', () => { timeout.value = role.value === 'embedding' ? '300' : '30'; prefixes.hidden = size.parentNode.hidden = concurrent.parentNode.hidden = role.value !== 'embedding'; invalidate(); });
     action(add, t('Test model', '测试模型'), async () => { const gen = ++generation; const cfg = config(); if (!cfg.serverModelName)
@@ -125,7 +127,7 @@ export function initSettingsWorkspace(doc: any): void {
             const old = getModel(id);
             if (old && (old.dimensions !== verified.dims || old.serverModelName !== verified.serverModelName || old.baseUrl !== verified.baseUrl || old.queryPrefix !== qp.value || old.docPrefix !== dp.value))
                 throw new Error('Create a new model identity when changing its URL, ID, dimensions or prefixes');
-            addServerModel({ ...verified, id, label: displayName.value.trim() || modelID.value, dimensions: verified.dims, serviceId: connection.value, queryPrefix: qp.value, docPrefix: dp.value, batchSize: Math.max(1, Math.min(128, Number(size.value) || 32)), concurrency: Math.max(1, Math.min(8, Number(concurrent.value) || 2)) });
+            addServerModel({ ...verified, id, label: displayName.value.trim() || modelID.value, dimensions: verified.dims, serviceId: connection.value, queryServerModelName: queryModelID.value.trim() || undefined, sendInputType: sendInputType.checked || undefined, queryPrefix: qp.value, docPrefix: dp.value, batchSize: Math.max(1, Math.min(128, Number(size.value) || 32)), concurrency: Math.max(1, Math.min(8, Number(concurrent.value) || 2)) });
             if (makeDefault.checked)
                 setActiveModelId(id);
             embeddingPipeline.reset();
@@ -145,9 +147,27 @@ export function initSettingsWorkspace(doc: any): void {
     });
     saveModel.disabled = true;
     action(add, t('Cancel', '取消'), () => { add.hidden = true; editing = undefined; invalidate(); });
-    const db = card(dbPage, t('Managed local Qdrant', '本机 Qdrant'));
+    const db = card(dbPage, t('Qdrant vector database', 'Qdrant 向量库'));
     const cfg = qdrantConfig();
+    const dbMode = select(db, t('Connection mode', '连接模式'));
+    option(dbMode, 'managed', t('Managed local binary (127.0.0.1)', '本机托管二进制 (127.0.0.1)'));
+    option(dbMode, 'remote', t('Remote / shared Qdrant server', '远程 / 共享 Qdrant 服务'));
+    dbMode.value = cfg.mode || 'managed';
+    const remoteUrl = field(db, t('Remote Qdrant URL', '远程 Qdrant 地址'), 'text', cfg.remoteUrl || '');
+    const remoteApiKey = field(db, t('Qdrant API key (optional)', 'Qdrant API 密钥（可选）'), 'password', cfg.apiKey || '');
+    remoteApiKey.autocomplete = 'off';
+    const sharedColl = field(db, t('Shared collection name (optional)', '共享集合名（可选，如 zotero_library_v4l）'), 'text', cfg.sharedCollection || '');
     const binary = field(db, t('Executable', '可执行文件'), 'text', cfg.binary), dataDir = field(db, t('Data directory', '数据目录'), 'text', cfg.dataDir), port = field(db, t('Port (localhost only)', '端口（仅本机）'), 'number', String(cfg.port));
+    const syncDbModeVisibility = () => {
+        const isRemote = dbMode.value === 'remote';
+        remoteUrl.parentNode.hidden = !isRemote;
+        remoteApiKey.parentNode.hidden = !isRemote;
+        binary.parentNode.hidden = isRemote;
+        dataDir.parentNode.hidden = isRemote;
+        port.parentNode.hidden = isRemote;
+    };
+    dbMode.addEventListener('change', syncDbModeVisibility);
+    syncDbModeVisibility();
     async function pick(folder: boolean): Promise<string | undefined> { const fp = Components.classes['@mozilla.org/filepicker;1'].createInstance(Components.interfaces.nsIFilePicker); try {
         fp.init(doc.defaultView.browsingContext, t('Select path', '选择路径'), folder ? fp.modeGetFolder : fp.modeOpen);
     }
@@ -159,8 +179,8 @@ export function initSettingsWorkspace(doc: any): void {
     const status = el('p', '', db);
     status.className = 'qs-status';
     const api = () => Zotero.ZotSeek.api;
-    const updateStatus = () => { const s = api().qdrantStatus(); status.textContent = `Qdrant: ${s.status} · 127.0.0.1:${qdrantConfig().port}`; };
-    action(db, t('Save paths', '保存路径'), () => { api().saveQdrantConfig({ binary: binary.value.trim(), dataDir: dataDir.value.trim(), port: Number(port.value) }); updateStatus(); });
+    const updateStatus = () => { const s = api().qdrantStatus(); const c = qdrantConfig(); status.textContent = c.mode === 'remote' ? `Qdrant: ${s.status} · ${c.remoteUrl || '(unconfigured)'}${c.sharedCollection ? ` [${c.sharedCollection}]` : ''}` : `Qdrant: ${s.status} · 127.0.0.1:${c.port}`; };
+    action(db, t('Save Qdrant settings', '保存向量库设置'), () => { api().saveQdrantConfig({ mode: dbMode.value as any, remoteUrl: remoteUrl.value.trim(), apiKey: remoteApiKey.value.trim(), sharedCollection: sharedColl.value.trim(), binary: binary.value.trim(), dataDir: dataDir.value.trim(), port: Number(port.value) }); updateStatus(); });
     action(db, t('Start / test', '启动 / 测试'), async () => { await api().ensureQdrant(); updateStatus(); });
     action(db, t('Stop', '停止'), async () => { await api().stopQdrant(); updateStatus(); });
     action(db, t('Restart', '重启'), async () => { await api().stopQdrant(); await api().ensureQdrant(); updateStatus(); });
@@ -230,7 +250,7 @@ export function initSettingsWorkspace(doc: any): void {
                     await refresh();
                 } });
                 if (!localModel)
-                    action(buttons, t('Edit', '编辑'), () => { add.hidden = false; editing = m.id; connection.value = (m as any).serviceId || services().find(s => s.baseUrl === m.baseUrl)?.id || ''; role.value = kind; modelID.value = m.serverModelName || ''; displayName.value = label; timeout.value = String(m.timeoutSeconds || (kind === 'embedding' ? 300 : 30)); size.value = String((m as any).batchSize || 32); concurrent.value = String((m as any).concurrency || 2); qp.value = (m as any).queryPrefix || ''; dp.value = (m as any).docPrefix || ''; makeDefault.checked = isDefault; invalidate(); add.scrollIntoView({ block: 'nearest' }); });
+                    action(buttons, t('Edit', '编辑'), () => { add.hidden = false; editing = m.id; connection.value = (m as any).serviceId || services().find(s => s.baseUrl === m.baseUrl)?.id || ''; role.value = kind; modelID.value = m.serverModelName || ''; queryModelID.value = (m as any).queryServerModelName || ''; sendInputType.checked = !!(m as any).sendInputType; displayName.value = label; timeout.value = String(m.timeoutSeconds || (kind === 'embedding' ? 300 : 30)); size.value = String((m as any).batchSize || 32); concurrent.value = String((m as any).concurrency || 2); qp.value = (m as any).queryPrefix || ''; dp.value = (m as any).docPrefix || ''; makeDefault.checked = isDefault; invalidate(); add.scrollIntoView({ block: 'nearest' }); });
                 if (localModel)
                     action(buttons, available ? t('Remove download', '移除下载') : t('Download', '下载'), async () => { if (isDefault && available)
                         throw new Error('Select another default first'); if (!Services.prompt.confirm(doc.defaultView, t('Model files', '模型文件'), available ? t('Remove downloaded weights? Index data is retained.', '移除下载权重？保留索引数据。') : t(`Download approximately ${(m as any).approxSizeMB} MB?`, `下载约 ${(m as any).approxSizeMB} MB？`)))

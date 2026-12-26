@@ -1,19 +1,28 @@
-/** Native Qdrant lifetime is owned by the main plugin, shared with dialog bundles via its API. */
+/** Native Qdrant lifetime or remote Qdrant connection, shared with dialog bundles via Zotero.ZotSeek.api. */
 declare const Zotero: any;
 declare const __ZOTSEEK_PROJECT_ROOT__: string | null;
 declare const ChromeUtils: any;
 declare const IOUtils: any;
 declare const PathUtils: any;
+
+export type QdrantMode = 'managed' | 'remote';
+
 export interface QdrantConfig {
+    mode?: QdrantMode;
+    remoteUrl?: string;
+    apiKey?: string;
+    sharedCollection?: string;
     binary: string;
     dataDir: string;
     port: number;
 }
+
 let child: any = null;
 let starting: Promise<void> | null = null;
 let stopping = false;
 let status = 'Stopped';
 let logTail = '';
+
 export function qdrantConfig(): QdrantConfig {
     let raw: any = {};
     try {
@@ -21,20 +30,59 @@ export function qdrantConfig(): QdrantConfig {
     }
     catch { /* defaults */ }
     const root = typeof __ZOTSEEK_PROJECT_ROOT__ !== 'undefined' ? __ZOTSEEK_PROJECT_ROOT__ : null;
-    return { binary: raw.binary || (root ? PathUtils.join(root, 'runtime-data', 'qdrant', 'bin', Zotero.isWin ? 'qdrant.exe' : 'qdrant') : ''), dataDir: raw.dataDir || (root ? PathUtils.join(root, 'runtime-data', 'qdrant', 'data') : ''), port: Number(raw.port) || 6333 };
+    const mode: QdrantMode = raw.mode === 'remote' ? 'remote' : 'managed';
+    return {
+        mode,
+        remoteUrl: typeof raw.remoteUrl === 'string' ? raw.remoteUrl.trim().replace(/\/+$/, '') : '',
+        apiKey: typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '',
+        sharedCollection: typeof raw.sharedCollection === 'string' ? raw.sharedCollection.trim() : '',
+        binary: raw.binary || (root ? PathUtils.join(root, 'runtime-data', 'qdrant', 'bin', Zotero.isWin ? 'qdrant.exe' : 'qdrant') : ''),
+        dataDir: raw.dataDir || (root ? PathUtils.join(root, 'runtime-data', 'qdrant', 'data') : ''),
+        port: Number(raw.port) || 6333,
+    };
 }
+
 export function saveQdrantConfig(config: QdrantConfig): void {
     if (child || starting)
         throw new Error('Stop Qdrant before changing its paths or port');
+    const mode: QdrantMode = config.mode === 'remote' ? 'remote' : 'managed';
+    if (mode === 'remote') {
+        const url = (config.remoteUrl || '').trim().replace(/\/+$/, '');
+        if (!/^https?:\/\/.+/.test(url))
+            throw new Error('Enter a valid remote Qdrant URL starting with http:// or https://');
+        Zotero.Prefs.set('zotseek.qdrant', JSON.stringify({
+            ...qdrantConfig(),
+            ...config,
+            mode: 'remote',
+            remoteUrl: url,
+            apiKey: (config.apiKey || '').trim(),
+            sharedCollection: (config.sharedCollection || '').trim(),
+        }), true);
+        status = 'Remote configured';
+        return;
+    }
     const absolute = (s: string) => /^\//.test(s) || /^[A-Za-z]:[\\/]/.test(s);
     if (!absolute(config.binary) || !absolute(config.dataDir))
         throw new Error('Choose absolute executable and data directory paths');
     if (!config.binary || !config.dataDir || !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535)
         throw new Error('Choose an executable, data directory and port (1024–65535)');
-    Zotero.Prefs.set('zotseek.qdrant', JSON.stringify(config), true);
+    Zotero.Prefs.set('zotseek.qdrant', JSON.stringify({
+        ...config,
+        mode: 'managed',
+        sharedCollection: (config.sharedCollection || '').trim(),
+    }), true);
 }
-export function qdrantStatus() { return { status, running: !!child, log: logTail }; }
+
+export function qdrantStatus() {
+    const cfg = qdrantConfig();
+    return { status, running: cfg.mode === 'remote' ? status === 'Remote ready' : !!child, mode: cfg.mode, log: logTail };
+}
+
 export async function stopQdrant(): Promise<void> {
+    if (qdrantConfig().mode === 'remote') {
+        status = 'Remote configured';
+        return;
+    }
     stopping = true;
     try {
         if (starting)
@@ -51,14 +99,17 @@ export async function stopQdrant(): Promise<void> {
         stopping = false;
     }
 }
-async function ready(port: number): Promise<boolean> {
+
+async function ready(baseUrl: string, apiKey?: string, path = '/readyz'): Promise<boolean> {
     const AC = typeof AbortController !== 'undefined' ? AbortController : Zotero.getMainWindow?.()?.AbortController;
     const ctrl = AC ? new AC() : null;
     let timer: any;
+    const headers: Record<string, string> = {};
+    if (apiKey) headers['api-key'] = apiKey;
     try {
         return await Promise.race([
-            fetch(`http://127.0.0.1:${port}/readyz`, { ...(ctrl ? { signal: ctrl.signal } : {}), redirect: 'error' }).then(r => r.ok),
-            new Promise<boolean>(resolve => { timer = setTimeout(() => { resolve(false); ctrl?.abort(); }, 800); }),
+            fetch(`${baseUrl}${path}`, { ...(ctrl ? { signal: ctrl.signal } : {}), headers, redirect: 'error' }).then(r => r.ok),
+            new Promise<boolean>(resolve => { timer = setTimeout(() => { resolve(false); ctrl?.abort(); }, 4000); }),
         ]);
     }
     catch {
@@ -68,16 +119,28 @@ async function ready(port: number): Promise<boolean> {
         clearTimeout(timer);
     }
 }
+
 export async function ensureQdrant(): Promise<void> {
     // A window has a separate module instance. Always use the main plugin's owner.
     const owner = Zotero.ZotSeek?.api?.ensureQdrant;
     if (owner && owner !== ensureQdrant && typeof window !== 'undefined')
         return owner();
+    const cfg = qdrantConfig();
+    if (cfg.mode === 'remote') {
+        if (!cfg.remoteUrl)
+            throw new Error('Configure the remote Qdrant URL in Settings → ZotSeek → Vector database');
+        const ok = await ready(cfg.remoteUrl, cfg.apiKey, '/collections');
+        if (!ok) {
+            status = 'Remote unreachable';
+            throw new Error(`Remote Qdrant at ${cfg.remoteUrl} is unreachable or rejected the API key`);
+        }
+        status = 'Remote ready';
+        return;
+    }
     if (stopping)
         throw new Error('Qdrant is stopping');
-    const cfg = qdrantConfig();
     if (child) {
-        if (await ready(cfg.port))
+        if (await ready(`http://127.0.0.1:${cfg.port}`))
             return;
         throw new Error('The owned Qdrant process is not ready. Check its log, then restart it.');
     }
@@ -86,7 +149,7 @@ export async function ensureQdrant(): Promise<void> {
     starting = (async () => {
         if (!cfg.binary || !cfg.dataDir)
             throw new Error('Configure the Qdrant executable and data directory in Settings → ZotSeek → Vector database');
-        if (await ready(cfg.port))
+        if (await ready(`http://127.0.0.1:${cfg.port}`))
             throw new Error(`Port ${cfg.port} is already in use. Choose a different port; ZotSeek will not take over another process.`);
         const stat = await IOUtils.stat(cfg.binary);
         if (stat.type !== 'regular')
@@ -111,7 +174,7 @@ export async function ensureQdrant(): Promise<void> {
         while (Date.now() < deadline) {
             if (!child)
                 throw new Error(`Qdrant exited during startup. ${logTail.slice(-1200) || 'Open its log for details.'}`);
-            if (await ready(cfg.port)) {
+            if (await ready(`http://127.0.0.1:${cfg.port}`)) {
                 status = 'Ready';
                 return;
             }
@@ -132,4 +195,5 @@ export async function ensureQdrant(): Promise<void> {
         starting = null;
     }
 }
+
 export async function shutdownQdrant(): Promise<void> { await stopQdrant(); stopping = true; }
