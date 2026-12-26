@@ -101,6 +101,7 @@ export interface ItemIndexStatus {
   pagesIndexed: number;
   pagesTotal: number;
   chunkCount: number;
+  indexLevel?: 'fulltext' | 'abstract';
 }
 
 export interface VectorStoreStats {
@@ -111,6 +112,8 @@ export interface VectorStoreStats {
   modelId: string;
   lastIndexed: Date | null;
   storageUsedBytes: number;
+  fulltextPapers?: number;
+  abstractOnlyPapers?: number;
 
   // Passage-level location stats
   chunksWithLocation: number;     // Chunks that have page_number set

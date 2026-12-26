@@ -22,10 +22,11 @@ declare const Zotero: any;
 
 export type IndexState =
   | 'not-indexed'
-  | 'indexed'
-  | 'partial'   // wasTruncated === true
-  | 'outdated'  // item.dateModified > indexed_at
-  | 'excluded'; // tag-based exclusion
+  | 'indexed'        // Full-text indexed
+  | 'abstract-only'  // Abstract / metadata only (no fulltext chunks yet)
+  | 'partial'        // wasTruncated === true
+  | 'outdated'       // item.dateModified > indexed_at
+  | 'excluded';      // tag-based exclusion
 
 interface CacheEntry {
   state: IndexState;
@@ -45,6 +46,7 @@ const EXCLUDE_TAG = 'zotseek:exclude'; // Must match hasExcludeTag() in index.ts
 const GLYPHS: Record<IndexState, string> = {
   'not-indexed': '',
   'indexed': '✓',
+  'abstract-only': 'A',
   'partial': '◐',
   'outdated': '↻',
   'excluded': '⊘',
@@ -278,9 +280,16 @@ export class ItemTreeIndexColumn {
           ? (byIdentity.get(`${identity.libraryKey}|${identity.itemKey}`) || null)
           : null;
         const cacheStatus = status ? { ...status, itemId: item.id } : null;
+        const state: IndexState = !cacheStatus
+          ? 'not-indexed'
+          : cacheStatus.indexLevel === 'abstract'
+            ? 'abstract-only'
+            : cacheStatus.wasTruncated
+              ? 'partial'
+              : 'indexed';
         this.cache.set(item.id, {
           status: cacheStatus,
-          state: cacheStatus ? (cacheStatus.wasTruncated ? 'partial' : 'indexed') : 'not-indexed',
+          state,
           cachedAt: now,
         });
         seen.add(item.id);

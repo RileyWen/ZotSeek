@@ -326,6 +326,7 @@ export async function runIndexStatusTool(): Promise<object> {
     modelLoaded: Zotero.ZotSeek?.api?.isReady?.() ?? false,
     indexedPapers: stats.indexedPapers,
     totalChunks: stats.totalChunks,
+    ...(typeof stats.fulltextPapers === 'number' ? { fulltextPapers: stats.fulltextPapers, abstractOnlyPapers: stats.abstractOnlyPapers ?? 0 } : {}),
     modelId: stats.modelId,
     activeModel,
     coverage,

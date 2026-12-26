@@ -545,7 +545,11 @@ class PreferencesManager {
       setText('zotseek-stat-storage', stats.storageSize);
       setText('zotseek-stat-dbpath', stats.databasePath || '-');
       setText('zotseek-stat-model-line', getString('pref-modelLine', { model: stats.modelId }));
-      setText('zotseek-stat-avg-line', getString('pref-avgLine', { avg: stats.avgChunksPerPaper }));
+      const avgBase = getString('pref-avgLine', { avg: Math.round(stats.avgChunksPerPaper * 10) / 10 });
+      const levelSummary = typeof stats.fulltextPapers === 'number'
+        ? `  ·  Full-text: ${stats.fulltextPapers}/${stats.indexedPapers}  ·  Abstract-only: ${stats.abstractOnlyPapers ?? 0}`
+        : '';
+      setText('zotseek-stat-avg-line', avgBase + levelSummary);
       setText('zotseek-stat-lastindexed-line', getString('pref-lastIndexedLine', { date: stats.lastIndexed }));
 
       // Handle index duration display

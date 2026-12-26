@@ -1813,6 +1813,8 @@ class ZotSeekPlugin {
     lastIndexed: string;
     lastIndexDuration?: string;
     indexedWithMode?: string;
+    fulltextPapers?: number;
+    abstractOnlyPapers?: number;
   }> {
     try {
       this.logger.debug('getStats() called');
@@ -1923,6 +1925,8 @@ class ZotSeekPlugin {
         lastIndexed,
         lastIndexDuration,
         indexedWithMode,
+        fulltextPapers: stats.fulltextPapers,
+        abstractOnlyPapers: stats.abstractOnlyPapers,
       };
     } catch (error) {
       this.logger.error(`Failed to get stats: ${error}`);
